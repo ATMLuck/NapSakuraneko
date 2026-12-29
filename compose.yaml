@@ -1,0 +1,35 @@
+name: napsakuraneko-a
+services:
+  probe:
+    container_name: napsakuraneko-a
+    image: napsakuraneko/qq-probe:dev
+    build:
+      context: .
+      target: probe
+      dockerfile: deploy/probe.Dockerfile
+      args:
+        BASE: ${NS_BASE:-ubuntu:24.04}
+        APT_MIRROR: ${NS_APT_MIRROR:-}
+      additional_contexts:
+        package: ./.temp/download
+    platform: linux/amd64
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./.temp/seccomp-qq.json
+    shm_size: 512m
+    ulimits:
+      core: 0
+    logging:
+      driver: none
+    volumes:
+      - qq_profile:/home/probe/.config/QQ
+    stop_grace_period: 12s
+    healthcheck:
+      test: ["CMD", "qq-probe", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+volumes:
+  qq_profile:

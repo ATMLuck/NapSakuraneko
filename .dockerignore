@@ -1,0 +1,14 @@
+**
+!CMakeLists.txt
+!CMakePresets.json
+!vcpkg.json
+!src/
+!src/**
+!tests/
+!tests/**
+!bridge/
+!bridge/**
+!deploy/
+!deploy/*.sh
+!deploy/*.Dockerfile
+!deploy/*.txt

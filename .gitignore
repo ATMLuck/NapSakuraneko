@@ -5,3 +5,15 @@ AGENTS.md
 
 # Local user-specific CMake presets (avoid committing local absolute paths)
 CMakeUserPresets.json
+
+/build/
+/vcpkg_installed/
+/.cache/
+/compile_commands.json
+/.env
+*.deb
+*.tar.gz
+*.sock
+*.log
+/state/
+/.local/

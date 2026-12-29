@@ -1,0 +1,29 @@
+#!/bin/bash
+set -eu
+umask 077
+qq-probe serve &
+core=$!
+desktop=
+cleanup() {
+  trap - TERM INT EXIT
+  kill -TERM "$core" 2>/dev/null || true
+  if [[ -n "$desktop" ]]; then
+    for i in {1..30}; do
+      kill -0 "$desktop" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -TERM -- "-$desktop" 2>/dev/null || true
+  fi
+  wait "$core" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+for i in {1..50}; do
+  if qq-probe status >/dev/null 2>&1; then break; fi
+  sleep 0.1
+done
+qq-probe status >/dev/null
+setsid dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+  /opt/QQ/qq --disable-gpu >/dev/null 2>&1 &
+desktop=$!
+wait -n "$core" "$desktop"

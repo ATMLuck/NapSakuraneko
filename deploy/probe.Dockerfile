@@ -1,0 +1,53 @@
+ARG BASE=ubuntu:24.04
+FROM ${BASE} AS platform
+ARG APT_MIRROR
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN set -eu; test "$(dpkg --print-architecture)" = amd64; \
+    if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|^URIs: .*|URIs: $APT_MIRROR|;s/^Components: .*/Components: main universe/;s/ noble-backports//" /etc/apt/sources.list.d/ubuntu.sources; \
+    fi; \
+    apt-get -o Acquire::Retries=2 -o Acquire::Languages=none update --error-on=any && \
+    apt-get install -y --no-install-recommends ca-certificates libstdc++6
+
+FROM platform AS sdk
+RUN apt-get install -y --no-install-recommends \
+    cmake g++ ninja-build git curl pkg-config zip unzip tar libboost-dev \
+    nlohmann-json3-dev libgtest-dev nodejs
+WORKDIR /work
+
+FROM platform AS desktop
+RUN apt-get install -y --no-install-recommends \
+    dbus-x11 xvfb xauth fonts-noto-cjk x11-utils libgtk-3-0t64 libnotify4 \
+    libnss3 libxss1 libxtst6 libatspi2.0-0t64 libuuid1 libsecret-1-0 \
+    libasound2t64 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 \
+    libxrandr2 libdrm2 libgl1 libxshmfence1 libcups2t64 xdg-utils && \
+    useradd -m -u 11001 -s /bin/sh probe && \
+    install -d -m 0700 -o probe -g probe /run/napsakuraneko /home/probe/.config/QQ
+ENV HOME=/home/probe XDG_RUNTIME_DIR=/run/napsakuraneko
+
+FROM desktop AS qq
+RUN --mount=type=bind,from=package,source=linuxqq.deb,target=/tmp/qq.deb \
+    echo '68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c  /tmp/qq.deb' | sha256sum -c - && \
+    dpkg-deb -x /tmp/qq.deb /tmp/client && mv /tmp/client/opt/QQ /opt/QQ && \
+    test -x /opt/QQ/qq
+WORKDIR /opt/QQ
+USER probe
+
+FROM sdk AS build
+COPY CMakeLists.txt CMakePresets.json vcpkg.json ./
+COPY src src
+COPY tests tests
+COPY bridge bridge
+RUN cmake --preset linux-debug -DPROBE_SYSTEM_DEPS=ON && \
+    cmake --build --preset linux-debug && ctest --preset linux-debug --output-on-failure
+
+FROM qq AS probe
+USER root
+RUN chown probe:probe /home/probe/.config && \
+    grep -Fq '"main": "./application.asar/app_launcher/index.js"' resources/app/package.json && \
+    sed -i 's|"main": "./application.asar/app_launcher/index.js"|"main": "./probe/entry.cjs"|' resources/app/package.json
+COPY --from=build /work/build/linux-debug/qq-probe /usr/local/bin/
+COPY bridge/ resources/app/probe/
+COPY --chmod=755 deploy/start.sh /usr/local/bin/start-probe
+USER probe
+ENTRYPOINT ["/usr/local/bin/start-probe"]

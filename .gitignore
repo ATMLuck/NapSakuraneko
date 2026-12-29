@@ -1,0 +1,7 @@
+# Excluded workspace docs, temporary files, and agent collaboration rules
+docs/
+.temp/
+AGENTS.md
+
+# Local user-specific CMake presets (avoid committing local absolute paths)
+CMakeUserPresets.json

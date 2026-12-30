@@ -33,13 +33,42 @@ struct TrialRoute {
         until = Clock::now() + std::chrono::seconds(60);
     }
 
-    bool consume(const Config& cfg, const Command& cmd, std::uint64_t gen, std::uint64_t epoch) {
-        if (used || !gen || gen != connection || epoch != client || Clock::now() >= until ||
-            cmd.peer.uin != (cmd.peer.group() ? cfg.trial->group : cfg.trial->direct) ||
-            cmd.segments.size() != 1 || cmd.segments.front() != Segment{Segment::Text,"NS-C OK"}) return false;
+    bool take(std::uint64_t gen, std::uint64_t epoch) {
+        if (used || !gen || gen != connection || epoch != client || Clock::now() >= until) return false;
         used = true;
         outcome = "pending";
         return true;
+    }
+
+    bool consume(const Config& cfg, const Command& cmd, std::uint64_t gen, std::uint64_t epoch) {
+        return cmd.peer.uin == (cmd.peer.group() ? cfg.trial->group : cfg.trial->direct) &&
+               cmd.segments.size() == 1 && cmd.segments.front() == Segment{Segment::Text,"NS-C OK"} &&
+               take(gen, epoch);
+    }
+};
+
+// An extra outbound restriction only for the interactive verification overlay.
+// Configuration validation guarantees exactly one peer per channel in this mode.
+struct TextCheck {
+    TrialRoute p1, p2, g1;
+    void observe(const Message& msg, const std::string& self, std::uint64_t gen, std::uint64_t epoch) {
+        const auto& parts = msg.segments;
+        if (parts.size() != (msg.peer.group() ? 2u : 1u) || parts.back().kind != Segment::Text) return;
+        const auto& text = parts.back().value;
+        if (msg.peer.group()) {
+            std::string_view command = text;
+            while (command.starts_with(' ') || command.starts_with('\t') || command.starts_with("\xC2\xA0"))
+                command.remove_prefix(command.starts_with("\xC2\xA0") ? 2 : 1);
+            if (parts.front() == Segment{Segment::Mention,self} && command == "/nsd g1")
+                g1.grant(msg,gen,epoch);
+        } else if (text == "/nsd p1") p1.grant(msg,gen,epoch);
+        else if (text == "/nsd p2") p2.grant(msg,gen,epoch);
+    }
+    bool consume(const Command& cmd, std::uint64_t gen, std::uint64_t epoch) {
+        if (cmd.segments.size() != 1 || cmd.segments.front().kind != Segment::Text) return false;
+        const auto& text = cmd.segments.front().value;
+        if (cmd.peer.group()) return text == "NS-D g1" && g1.take(gen,epoch);
+        return (text == "NS-D p1" && p1.take(gen,epoch)) || (text == "NS-D p2" && p2.take(gen,epoch));
     }
 };
 } // namespace ns

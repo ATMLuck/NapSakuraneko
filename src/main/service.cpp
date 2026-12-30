@@ -32,19 +32,23 @@ int main(int argc, char** argv) {
             if (!root.is_absolute() || lstat(root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) ||
                 info.st_uid != geteuid() || (info.st_mode & 0077) != 0) throw std::runtime_error("runtime directory");
         };
-        if (argc == 2) {
+        if (argc == 2 || (argc == 3 && std::string_view(argv[1]) == "status" &&
+                          std::string_view(argv[2]) == "--json")) {
             const std::string cmd = argv[1];
-            if (cmd == "status" || cmd == "continue-login" || cmd == "login") {
+            if (cmd == "status" || cmd == "doctor" || cmd == "continue-login" || cmd == "login") {
                 validate();
                 return ns::local::request_admin(root, {{"cmd",cmd}}, cmd);
             }
         }
         if (argc != 4 || std::string_view(argv[2]) != "--config" ||
             (std::string_view(argv[1]) != "serve" && std::string_view(argv[1]) != "check-config")) {
-            std::cerr << "napsakuraneko serve|check-config --config <path> | status | login | continue-login\n";
+            std::cerr << "napsakuraneko serve|check-config --config <path> | status [--json] | doctor | login | continue-login\n";
             return 2;
         }
         const auto cfg = ns::load_config(argv[3]);
+        const auto* client = std::getenv("NS_QQ_CLIENT");
+        if (client && std::string_view(client) == "1" && !cfg.access)
+            throw std::runtime_error("client access settings required");
         if (std::string_view(argv[1]) == "check-config") {
             std::cout << "Configuration valid\n";
             return 0;

@@ -1,6 +1,7 @@
 #include "runtime/config.hpp"
 #include "onebot11/codec.hpp"
 #include <boost/url.hpp>
+#include <cstdlib>
 #include <algorithm>
 #include <fstream>
 #include <set>
@@ -30,6 +31,18 @@ void fields(const Json& obj, std::initializer_list<std::string_view> allowed) {
     check(obj.is_object());
     for (auto& [k,v] : obj.items()) check(std::find(allowed.begin(), allowed.end(), k) != allowed.end());
 }
+std::set<std::string> targets(const Json& j, const char* key, bool all) {
+    std::set<std::string> result;
+    if (!j.contains(key)) return result;
+    const auto& list = j.at(key);
+    check(list.is_array() && (!all || list.empty()));
+    for (const auto& item : list) {
+        auto value = item.get<std::string>();
+        number(value);
+        check(result.insert(std::move(value)).second);
+    }
+    return result;
+}
 } // namespace
 
 Endpoint::Endpoint(const std::string& url) {
@@ -48,7 +61,7 @@ Endpoint::Endpoint(const std::string& url) {
 
 Config load_config(const std::string& file) {
     const auto j = ob::parse(read(file, 65536));
-    fields(j, {"configVersion","account","network","storage","limits","trial"});
+    fields(j, {"configVersion","account","network","storage","limits","trial","access"});
     check(setting(j, "configVersion", 0, 1, 1) == 1);
     fields(j.at("account"), {"expectedUin"});
     auto self = j.at("account").at("expectedUin").get<std::string>();
@@ -81,6 +94,21 @@ Config load_config(const std::string& file) {
     auto db = s.at("database").get<std::string>();
     check(db.starts_with('/') && db.find('\0') == db.npos);
     Config cfg{self, db, token, Endpoint(w.at("url")), {}};
+    if (j.contains("access")) {
+        check(!j.contains("trial"));
+        const auto& a = j.at("access");
+        fields(a, {"allowAllPrivate","allowAllGroups","privateUins","groupUins"});
+        auto& rule = cfg.access.emplace();
+        rule.all_private = a.value("allowAllPrivate", false);
+        rule.all_groups = a.value("allowAllGroups", false);
+        rule.users = targets(a, "privateUins", rule.all_private);
+        rule.groups = targets(a, "groupUins", rule.all_groups);
+        check(!rule.users.contains(self));
+        const auto* setup = std::getenv("NS_CLIENT_SETUP");
+        rule.validation = setup && std::string_view(setup) == "interactive";
+        if (rule.validation)
+            check(!rule.all_private && !rule.all_groups && rule.users.size() == 1 && rule.groups.size() == 1);
+    }
     if (j.contains("trial")) {
         const auto& t = j.at("trial");
         fields(t, {"privateUin","groupUin"});

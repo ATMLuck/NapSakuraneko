@@ -14,7 +14,7 @@ if(NOT PROBE_SYSTEM_DEPS)
   endif()
 endif()
 
-project(NapSakuraneko VERSION 0.3.0 LANGUAGES CXX)
+project(NapSakuraneko VERSION 0.4.0 LANGUAGES CXX)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "Use Linux, WSL2 or the development container")
 endif()
@@ -81,6 +81,9 @@ if(BUILD_TESTING)
       add_test(NAME trial.integration COMMAND "${NODE}" "${CMAKE_SOURCE_DIR}/tests/trial.cjs"
                "$<TARGET_FILE:napsakuraneko>")
       set_tests_properties(trial.integration PROPERTIES TIMEOUT 20)
+      add_test(NAME client.integration COMMAND "${NODE}" "${CMAKE_SOURCE_DIR}/tests/client.cjs"
+               "$<TARGET_FILE:napsakuraneko>")
+      set_tests_properties(client.integration PROPERTIES TIMEOUT 35)
     else()
       message(WARNING "Install Node ws to run the account-free OneBot WebSocket integration test")
     endif()

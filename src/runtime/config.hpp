@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace ns {
@@ -16,6 +17,14 @@ struct Limits {
 struct Trial {
     std::string direct, group;
 };
+struct Access {
+    bool all_private{}, all_groups{}, validation{};
+    std::set<std::string> users, groups;
+    bool allows(bool group, const std::string& uin) const {
+        return group ? all_groups || groups.contains(uin) : all_private || users.contains(uin);
+    }
+    bool empty() const { return !all_private && !all_groups && users.empty() && groups.empty(); }
+};
 struct Config {
     std::string self, database, token;
     Endpoint endpoint;
@@ -23,6 +32,7 @@ struct Config {
     int heartbeat = 30000, retry = 3000, retry_max = 60000;
     int snapshots = 7, mappings = 30;
     std::optional<Trial> trial{};
+    std::optional<Access> access{};
 };
 Config load_config(const std::string& file);
 } // namespace ns

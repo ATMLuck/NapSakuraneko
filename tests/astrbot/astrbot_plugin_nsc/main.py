@@ -11,3 +11,11 @@ class Main(star.Star):
             return
         event.stop_event()
         yield event.plain_result("NS-C OK")
+
+    @filter.command("nsd")
+    async def nsd(self, event: AstrMessageEvent, label: str):
+        """Distinguish consecutive, ordered text replies on the test platform."""
+        if event.get_platform_id() != "napsakuraneko_c" or label not in {"p1", "p2", "g1"}:
+            return
+        event.stop_event()
+        yield event.plain_result(f"NS-D {label}")

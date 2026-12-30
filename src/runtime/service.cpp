@@ -2,6 +2,7 @@
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <algorithm>
 #include <iostream>
 
 namespace ns {
@@ -22,6 +23,12 @@ auto database(io::thread_pool& worker, F fn) {
 }
 Result failed(Error e) { return {e, nullptr}; }
 Result ok(Json data) { return {Error::Ok, std::move(data)}; }
+bool valid_route(const Peer& peer) {
+    if (peer.group()) return peer.uin == peer.native;
+    return !peer.native.empty() && peer.native.size() <= 256 && peer.native != "0" &&
+           peer.native.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==
+               std::string::npos;
+}
 } // namespace
 
 Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epoch()).count(); }
@@ -56,10 +63,17 @@ void Service::stop() {
 }
 Status Service::state() const {
     return {bridge_.online(), bridge_.online() && healthy_ && ws_.generation() &&
+            (!cfg_.access || !cfg_.access->empty()) &&
             bridge_.supports("message.receive") && bridge_.supports("message.send")};
 }
+
+bool Service::permitted(const Peer& peer) const {
+    if (!cfg_.access) return true;
+    return (peer.group() || peer.uin != cfg_.self) && cfg_.access->allows(peer.group(), peer.uin);
+}
+
 awaitable<Json> Service::manage(std::string cmd) {
-    if (cmd == "status") {
+    if (cmd == "status" || cmd == "doctor") {
         auto out = bridge_.status();
         out.update({{"ready",state().good},{"wsGeneration",ws_.generation()},{"heartbeatsQueued",ws_.pulses()},
                     {"memberQueries",members_},{"memberFailures",member_failures_}});
@@ -69,6 +83,20 @@ awaitable<Json> Service::manage(std::string cmd) {
             };
             out["private"] = summary(direct_);
             out["group"] = summary(group_);
+        }
+        out["mode"] = cfg_.access ? "client" : cfg_.trial ? "trial" : "core";
+        if (cfg_.access) {
+            const auto& rule = *cfg_.access;
+            out["access"] = {{"validation",rule.validation},{"allowAllPrivate",rule.all_private},{"allowAllGroups",rule.all_groups},
+                             {"privateCount",rule.users.size()},{"groupCount",rule.groups.size()}};
+            out["messages"] = {{"reported",reported_},{"duplicates",duplicates_},{"confirmed",confirmed_},
+                               {"unknown",unknown_},{"rejected",rejected_}};
+        }
+        if (cmd == "doctor") {
+            out["version"] = NS_VERSION;
+            out["storageHealthy"] = healthy_;
+            out["capabilities"] = bridge_.capabilities();
+            out["work"] = {{"items",items_},{"bytes",bytes_},{"droppedEvents",ws_.dropped()}};
         }
         co_return out;
     }
@@ -119,6 +147,8 @@ void Service::incoming(const Json& data, bool recall) {
     Message msg;
     try { msg = incoming_message(data, cfg_.self, recall); }
     catch (const std::exception&) { return; }
+    if (!permitted(msg.peer)) return;
+    if (cfg_.access && !recall && (msg.sender.uin == cfg_.self || !valid_route(msg.peer))) return;
     if (cfg_.trial && !recall && !route(msg.peer).accepts(cfg_, msg, now())) return;
     ++items_;
     bytes_ += size;
@@ -144,9 +174,16 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
         }
         return store_.receive(msg, now());
     });
-    if (!saved.inserted || msg.sender.uin == cfg_.self || epoch != bridge_.epoch()) co_return;
+    if (!saved.inserted) {
+        if (saved.id) ++duplicates_;
+        co_return;
+    }
+    if (msg.sender.uin == cfg_.self || epoch != bridge_.epoch()) co_return;
     const bool queued = ws_.event(gen, ob::message(cfg_.self, saved.id, msg).dump());
+    if (queued) ++reported_;
     if (queued && cfg_.trial) route(msg.peer).grant(msg, gen, epoch);
+    if (queued && cfg_.access && cfg_.access->validation)
+        check_.observe(msg, cfg_.self,gen,epoch);
 }
 
 void Service::input(std::string frame) {
@@ -161,6 +198,12 @@ void Service::input(std::string frame) {
         return;
     }
     const bool sending = req.command.action == Action::Send;
+    if (sending && (!permitted(req.command.peer) || (cfg_.access && cfg_.access->validation &&
+        (!bridge_.online() || !check_.consume(req.command,gen,bridge_.epoch()))))) {
+        ++rejected_;
+        ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
+        return;
+    }
     if (sending && cfg_.trial && (!bridge_.online() ||
         !route(req.command.peer).consume(cfg_, req.command, gen, bridge_.epoch()))) {
         ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
@@ -211,6 +254,11 @@ void Service::complete(Job& job, Error error, Json data) {
         ++members_;
         if (error != Error::Ok) ++member_failures_;
     }
+    if (cmd.action == Action::Send) {
+        if (error == Error::Ok) ++confirmed_;
+        else if (error == Error::Uncertain) ++unknown_;
+        else ++rejected_;
+    }
     if (cfg_.trial && cmd.action == Action::Send)
         route(cmd.peer).outcome = error == Error::Ok ? "confirmed" :
                                   error == Error::Uncertain ? "unknown" : "rejected";
@@ -249,7 +297,7 @@ awaitable<Result> Service::execute(Job& job) {
     if (!healthy_) co_return failed(Error::Unavailable);
     if (cmd.action == Action::Get) {
         auto msg = co_await database(db_, [&] { return store_.get(cmd.id, now()); });
-        if (!msg) co_return failed(Error::Missing);
+        if (!msg || !permitted(msg->peer)) co_return failed(Error::Missing);
         co_return ok(ob::message(cfg_.self, cmd.id, *msg, true));
     }
     if (!active(job)) co_return failed(Error::Unavailable);
@@ -260,6 +308,8 @@ awaitable<Result> Service::execute(Job& job) {
 awaitable<Result> Service::profile(Job& job) {
     const auto& cmd = job.request.command;
     const bool member = cmd.action == Action::Member;
+    if (cfg_.access && (member ? !permitted(cmd.peer) :
+            cmd.user != cfg_.self && !cfg_.access->allows(false, cmd.user))) co_return failed(Error::Unsupported);
     const std::string capability = member ? "member.get" : "user.get";
     if (!bridge_.supports(capability)) co_return failed(Error::Unsupported);
     Json data{{"userUin",cmd.user},{"noCache",cmd.no_cache}};
@@ -289,6 +339,19 @@ awaitable<Result> Service::profile(Job& job) {
 awaitable<Result> Service::send(Job& job) {
     const auto& cmd = job.request.command;
     if (!bridge_.supports("message.send")) co_return failed(Error::Unsupported);
+    Peer destination = cmd.peer;
+    if (cfg_.access) {
+        if (std::any_of(cmd.segments.begin(), cmd.segments.end(), [](const auto& part) {
+                return part.kind != Segment::Text || part.value.find('\0') != std::string::npos;
+            })) co_return failed(Error::Unsupported);
+        if (cmd.peer.group()) destination.native = cmd.peer.uin;
+        else {
+            auto peer = co_await database(db_, [&] { return store_.private_route(cmd.peer.uin, now()); });
+            if (!peer) co_return failed(Error::Missing);
+            destination.native = std::move(*peer);
+        }
+        if (!valid_route(destination)) co_return failed(Error::Missing);
+    }
     std::string target;
     if (cmd.segments.front().kind == Segment::Reply) {
         auto id = static_cast<MessageId>(number(cmd.segments.front().value));
@@ -297,6 +360,7 @@ awaitable<Result> Service::send(Job& job) {
         target = m->native_id;
     }
     auto data = send_data(cmd, target);
+    if (cfg_.access) data["peer"]["nativePeerId"] = destination.native;
     if (cfg_.trial) data["sourceId"] = route(cmd.peer).source;
     if (data.dump().size() + 256 > max_frame) co_return failed(Error::Invalid);
     if (!active(job)) co_return failed(Error::Unavailable);
@@ -311,6 +375,9 @@ awaitable<Result> Service::send(Job& job) {
             const auto& ack = result.data;
             msg.native_id = ack.at("nativeId").get<std::string>();
             if (msg.native_id.empty() || msg.native_id.size() > 256 ||
+                (cfg_.access && (!ack.value("selfEcho",false) || ack.at("nativePeerId") != destination.native ||
+                  ack.at("senderUin") != cfg_.self || ack.at("peer").at("targetUin") != cmd.peer.uin ||
+                  ack.at("peer").at("kind") != (cmd.peer.group() ? "group" : "private"))) ||
                 (cfg_.trial && (!ack.value("selfEcho",false) || msg.native_id == route(cmd.peer).source)) ||
                 (ack.contains("senderUin") && ack.at("senderUin") != cfg_.self) ||
                 (ack.contains("peer") && (ack.at("peer").at("targetUin") != cmd.peer.uin ||

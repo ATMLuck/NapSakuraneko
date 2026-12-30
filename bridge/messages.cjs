@@ -17,16 +17,18 @@ function listener(methods) {
   return new Proxy(methods, { get: (target, key) => target[key] ?? (() => {}) })
 }
 
-function route(msg, binding) {
+function route(msg) {
   const kind = msg.chatType === 1 ? 'private' : msg.chatType === 2 ? 'group' : ''
   if (!kind) return
   const targetUin = decimal(msg.peerUin) || (kind === 'group' ? decimal(msg.peerUid) : '')
-  if (targetUin !== binding[kind]) return
+  if (!targetUin) return
   const nativePeerId = msg.peerUid
   if (typeof nativePeerId !== 'string' || !nativePeerId || nativePeerId === '0') return
   if (kind === 'group' && nativePeerId !== targetUin) return
   return { kind, targetUin, nativePeerId }
 }
+
+const peerKey = peer => peer.kind + ':' + peer.targetUin
 
 // Accept only a native mention of this account. A name in plain text, an
 // @all, an ambiguous UID or an extra element cannot activate the trial.
@@ -70,47 +72,58 @@ class Messages {
     return { outcome: 'confirmed' }
   }
 
+  allowed(peer) {
+    return peer.targetUin === this.binding[peer.kind]
+  }
+
   process(items, incoming) {
     if (!this.binding || this.identity() !== this.binding.account) return
     for (const msg of Array.isArray(items) ? items : [items]) {
       if (!msg) continue
-      const peer = route(msg, this.binding)
-      if (!peer) continue
+      const peer = route(msg)
+      if (!peer || !this.allowed(peer)) continue
       const senderUin = decimal(msg.senderUin)
       const nativeId = decimal(msg.msgId)
       const time = Number(msg.msgTime)
       if (!senderUin || !nativeId || !Number.isSafeInteger(time) ||
           time < this.since || time > Date.now()/1000 + 30) continue
-      const text = textOf(msg)
       if (senderUin === this.binding.account) {
-        const p = this.pending.get(peer.kind)
-        if (!p || peer.kind !== p.peer.kind || peer.nativePeerId !== p.peer.nativePeerId ||
-            text !== p.text || time < p.since || msg.sendStatus !== 2 ||
+        const p = this.pending.get(peerKey(peer))
+        if (!p?.unique || peer.kind !== p.peer.kind || peer.nativePeerId !== p.peer.nativePeerId ||
+            textOf(msg) !== p.text || time < p.since || msg.sendStatus !== 2 ||
             (decimal(msg.msgUniqueId) !== p.unique && nativeId !== p.unique) || nativeId === p.sourceId) continue
         p.echo = nativeId
+        p.time = time
         this.confirm(p)
       } else if (incoming) {
         if (peer.kind === 'private' && senderUin !== peer.targetUin) continue
-        const last = this.sources.get(peer.kind)
-        if (last && (!this.trialUid || last.used || last.nativeId === nativeId || last.time > time)) continue
-        const segments = this.trialUid ? marker(msg, this.binding, this.trialUid())
-          : text === 'NS-A' ? [{ kind: 'text', text }] : null
-        if (!segments) {
-          if (this.trialUid && peer.kind === 'group' && Array.isArray(msg.elements) &&
-              msg.elements.some(e => e?.textElement?.content?.trim?.() === '/nsc'))
-            this.detail = 'mention_unresolved'
-          continue
-        }
-        this.detail = ''
-        this.sources.set(peer.kind, { peer, nativeId, time })
-        this.event('message.receive', { senderUin, nativeId, time, peer, segments })
+        this.receive(msg, {senderUin, nativeId, time, peer})
       }
     }
   }
 
+  receive(msg, data) {
+    const {peer, nativeId, time} = data
+    const last = this.sources.get(peer.kind)
+    if (last && (!this.trialUid || last.used || last.nativeId === nativeId || last.time > time)) return
+    const text = textOf(msg)
+    const segments = this.trialUid ? marker(msg, this.binding, this.trialUid())
+      : text === 'NS-A' ? [{ kind: 'text', text }] : null
+    if (!segments) {
+      if (this.trialUid && peer.kind === 'group' && Array.isArray(msg.elements) &&
+          msg.elements.some(e => e?.textElement?.content?.trim?.() === '/nsc'))
+        this.detail = 'mention_unresolved'
+      return
+    }
+    this.detail = ''
+    this.sources.set(peer.kind, { peer, nativeId, time })
+    this.event('message.receive', { ...data, segments })
+  }
+
   confirm(p) {
     if (p.accepted && p.echo) p.finish({ outcome: 'confirmed', data: {
-      nativeId: p.echo, selfEcho: true, nativePeerId: p.peer.nativePeerId
+      nativeId: p.echo, selfEcho: true, nativePeerId: p.peer.nativePeerId,
+      peer: p.peer, senderUin: p.account, time: p.time
     } })
   }
 
@@ -121,46 +134,56 @@ class Messages {
     const text = segments?.[0]?.text
     const expected = this.trialUid ? 'NS-C OK'
       : peer.kind === 'private' ? 'NapSakuraneko 私聊测试' : 'NapSakuraneko 群聊测试'
-    if (!this.canSend || this.pending.has(peer.kind) || !src || src.used || this.binding?.account !== account ||
+    if (!this.canSend || this.pending.has(peerKey(peer)) || !src || src.used || this.binding?.account !== account ||
         account !== this.identity() || src.nativeId !== sourceId ||
         (!this.trialUid && peer.nativePeerId !== src.peer.nativePeerId) || peer.targetUin !== src.peer.targetUin ||
         text !== expected || segments.length !== 1 || segments[0].kind !== 'text' ||
         src.time < Date.now()/1000 - (this.trialUid ? 60 : 600) ||
         !Number.isSafeInteger(end) || end <= Date.now()) return { outcome: 'rejected' }
     src.used = true
+    return this.dispatch(src.peer, account, text, end, sourceId)
+  }
+
+  async dispatch(peer, account, text, end, sourceId) {
+    const key = peerKey(peer)
+    const binding = this.binding
+    if (!binding || binding.account !== account || account !== this.identity() || !this.allowed(peer) ||
+        !this.canSend || this.pending.has(key) || !Number.isSafeInteger(end) ||
+        end <= Date.now()) return { outcome: 'rejected' }
     const chatType = peer.kind === 'private' ? 1 : 2
-    const contact = { chatType, peerUid: src.peer.nativePeerId, guildId: '' }
+    const contact = { chatType, peerUid: peer.nativePeerId, guildId: '' }
     const elements = [{ elementType: 1, elementId: '', textElement: {
       content: text, atType: 0, atUid: '', atNtUid: '', atTinyId: '', atChannelId: ''
     }}]
-    let unique
-    try { unique = decimal(await this.service.generateMsgUniqueId(chatType, Date.now().toString())) }
-    catch { return { outcome: 'rejected' } }
-    if (!unique || this.sources.get(peer.kind) !== src || this.identity() !== account ||
-        end <= Date.now()) return { outcome: 'rejected' }
-
     return new Promise(resolve => {
       const finish = result => {
         clearTimeout(timer)
-        if (this.pending.get(peer.kind) === p) this.pending.delete(peer.kind)
+        if (this.pending.get(key) === p) this.pending.delete(key)
         resolve(result)
       }
-      const timer = setTimeout(() => finish({ outcome: 'unknown' }), end - Date.now())
-      const p = { unique, peer: src.peer, text, sourceId, finish, since: Math.floor(Date.now()/1000) }
-      this.pending.set(peer.kind, p)
-      try {
-        Promise.resolve(this.service.sendMsg(unique, contact, elements, new Map())).then(ret => {
-          if (this.pending.get(peer.kind) !== p) return
-          if (ret?.result !== 0) return finish({ outcome: 'unknown' })
+      const p = { account, peer, text, sourceId, finish, since: Math.floor(Date.now()/1000) }
+      const abort = () => finish({ outcome: p.unique ? 'unknown' : 'rejected' })
+      const timer = setTimeout(abort, end - Date.now())
+      this.pending.set(key, p)
+      const issue = async () => {
+        try {
+          const unique = decimal(await this.service.generateMsgUniqueId(chatType, Date.now().toString()))
+          if (this.pending.get(key) !== p || this.binding !== binding || !unique ||
+              this.identity() !== account || Date.now() >= end) return abort()
+          p.unique = unique
+          const ret = await this.service.sendMsg(unique, contact, elements, new Map())
+          if (this.pending.get(key) !== p) return
+          if (ret?.result !== 0) return abort()
           p.accepted = true
           this.confirm(p)
-        }, () => finish({ outcome: 'unknown' }))
-      } catch { finish({ outcome: 'unknown' }) }
+        } catch { abort() }
+      }
+      void issue()
     })
   }
 
   close() {
-    for (const p of this.pending.values()) p.finish({ outcome: 'unknown' })
+    for (const p of this.pending.values()) p.finish({ outcome: p.unique ? 'unknown' : 'rejected' })
     if (this.binding) {
       try { this.service.removeKernelMsgListener(this.callbacks) } catch {}
     }

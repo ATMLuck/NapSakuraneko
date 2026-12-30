@@ -141,6 +141,34 @@ TEST_F(State, ExpirationAndNoReuse) {
     EXPECT_EQ(db.receive(sample(),start+10*day).id,3);
 }
 
+TEST_F(State, OnlyIncomingDirectRoutesSurviveRestartWithinRetention) {
+    auto direct = sample("1");
+    direct.peer = {Channel::Private,"20001","u_first"};
+    direct.segments = {{Segment::Text,"first"}};
+    {
+        Store db(path,self,start);
+        db.receive(direct,start);
+        auto next = direct;
+        next.native_id = "2";
+        next.peer.native = "u_next";
+        db.receive(next,start+1);
+        auto outgoing = next;
+        outgoing.native_id = "3";
+        outgoing.peer.native = "u_out";
+        outgoing.sender.uin = self;
+        db.receive(outgoing,start+2);
+        EXPECT_FALSE(db.private_route(group.uin,start+3));
+        db.receive(sample(),start+3);
+    }
+    Store db(path,self,start+8*day);
+    EXPECT_FALSE(db.get(1,start+8*day));
+    EXPECT_EQ(db.private_route("20001",start+8*day),"u_next");
+    EXPECT_FALSE(db.private_route(group.uin,start+8*day));
+    db.recall(direct.peer,"2",start+8*day);
+    EXPECT_EQ(db.private_route("20001",start+8*day),"u_first");
+    EXPECT_FALSE(db.private_route("20001",start+30*day));
+}
+
 TEST_F(State, RecallBeforeOrAfterMessage) {
     Store db(path,self,start);
     db.receive(sample(),start);
@@ -246,7 +274,32 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     EXPECT_EQ(cfg.heartbeat,30000);
     EXPECT_EQ(cfg.snapshots,7);
     EXPECT_FALSE(cfg.trial);
+    EXPECT_FALSE(cfg.access);
+    j["access"] = Json::object();
+    auto locked = load();
+    ASSERT_TRUE(locked.access);
+    EXPECT_TRUE(locked.access->empty());
+    EXPECT_FALSE(locked.access->allows(false,"20001"));
+    j["access"] = {{"allowAllPrivate",true},{"groupUins",{"30001","30002"}}};
+    auto mixed = load();
+    EXPECT_TRUE(mixed.access->allows(false,"20001"));
+    EXPECT_TRUE(mixed.access->allows(true,"30002"));
+    EXPECT_FALSE(mixed.access->allows(true,"30003"));
+    j["access"]["allowAllGroups"] = true;
+    EXPECT_THROW(load(),std::exception);
+    j["access"].erase("groupUins");
+    EXPECT_TRUE(load().access->allows(true,"30003"));
+    for (auto bad : {R"({"allowAllPrivate":1})",R"({"allowAllGroups":"true"})",
+                     R"({"privateUins":["01"]})",R"({"privateUins":["10001"]})",
+                     R"({"groupUins":["3","3"]})",R"({"groupUins":[3]})",R"({"privateUins":"*"})",
+                     R"({"allowAll":true})"}) {
+        j["access"] = Json::parse(bad);
+        EXPECT_THROW(load(),std::exception) << bad;
+    }
     j["trial"] = {{"privateUin","20001"},{"groupUin","30001"}};
+    j["access"] = Json::object();
+    EXPECT_THROW(load(),std::exception);
+    j.erase("access");
     EXPECT_EQ(load().trial.value().direct,"20001");
     for (const auto* invalid : {"", "010", "10001", "-1"}) {
         j["trial"]["privateUin"] = invalid;

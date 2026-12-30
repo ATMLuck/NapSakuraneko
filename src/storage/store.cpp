@@ -112,6 +112,8 @@ Store::Store(const std::string& file, std::string account, Seconds now, int snap
     }
     Statement identity(db, "SELECT account FROM account_state WHERE singleton=1");
     require(identity.row() && identity.text(0) == self_);
+    execute(db, "CREATE INDEX IF NOT EXISTS private_incoming ON message_map(peer,id DESC) "
+                "WHERE kind=0 AND outgoing=0 AND recalled=0 AND native_peer<>''");
     execute(db, "UPDATE operation SET state='rejected' WHERE state='prepared';"
                 "UPDATE operation SET state='unknown' WHERE state='dispatching'");
     Statement(db, "UPDATE message_map SET expires=min(expires,written+?)").row(map_ttl_);
@@ -167,6 +169,15 @@ Saved Store::receive(const Message& msg, Seconds now) {
     auto saved = insert(msg, now, false);
     tx.commit();
     return saved;
+}
+
+// Only an incoming private message establishes the native destination.
+// Never extend it through our own sends or accept a UID supplied by OneBot.
+std::optional<std::string> Store::private_route(const std::string& uin, Seconds now) {
+    Statement q(db_.get(), "SELECT native_peer FROM message_map WHERE kind=0 AND peer=? "
+                           "AND outgoing=0 AND recalled=0 AND native_peer<>'' AND expires>? ORDER BY id DESC LIMIT 1");
+    if (q.row(uin, now)) return q.text(0);
+    return {};
 }
 
 std::optional<Message> Store::get(MessageId id, Seconds now) {

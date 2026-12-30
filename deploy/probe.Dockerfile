@@ -61,12 +61,18 @@ COPY --chmod=755 deploy/start.sh /usr/local/bin/start-probe
 USER probe
 ENTRYPOINT ["/usr/local/bin/start-probe"]
 
-FROM client AS trial
+FROM client AS desktop-core
 USER root
-RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0
+RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 && \
+    install -d -m 0700 -o probe -g probe /var/lib/napsakuraneko
 COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
-ENV NS_QQ_TRIAL=1
 USER probe
+
+FROM desktop-core AS live
+ENV NS_QQ_CLIENT=1
+
+FROM desktop-core AS trial
+ENV NS_QQ_TRIAL=1
 
 FROM client AS probe
 COPY --from=build /work/build/linux-debug/qq-probe /usr/local/bin/

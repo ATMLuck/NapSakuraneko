@@ -20,6 +20,7 @@ public:
     std::optional<Mapping> locate(MessageId id, Seconds now);
     std::optional<Mapping> locate(const Peer& peer, const std::string& native, Seconds now);
     std::optional<Message> get(MessageId id, Seconds now);
+    std::optional<std::string> private_route(const std::string& uin, Seconds now);
     bool recall(const Peer& peer, const std::string& native, Seconds now);
     void prepare(const std::string& op, const Peer& peer, Seconds now);
     void dispatch(const std::string& op, Seconds now);

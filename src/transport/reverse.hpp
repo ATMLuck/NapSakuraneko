@@ -25,6 +25,7 @@ public:
     void reply(Generation gen, std::size_t reservation, std::string payload);
     bool event(Generation gen, std::string payload);
     std::size_t pulses() const { return pulses_; }
+    std::size_t dropped() const { return dropped_; }
 private:
     void start();
     void lost(bool auth);

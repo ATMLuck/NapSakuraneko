@@ -1,6 +1,8 @@
 # No IDs in Docker arguments, host files or environment variables.
+param([switch]$StageD)
 $ErrorActionPreference = 'Stop'
-$Host.UI.RawUI.WindowTitle = 'NapSakuraneko | Stage C targets'
+$container = if ($StageD) { 'napsakuraneko-d' } else { 'napsakuraneko-c' }
+$Host.UI.RawUI.WindowTitle = "NapSakuraneko | $container targets"
 function Read-TrialNumber([string]$prompt) {
     $value = Read-Host $prompt
     if ($value -notmatch '^[1-9][0-9]{0,18}$' -or ![long]::TryParse($value, [ref]([long]0))) {
@@ -9,7 +11,11 @@ function Read-TrialNumber([string]$prompt) {
     return $value
 }
 try {
-    Write-Host 'Only /nsc in private or @this account /nsc in the group receives NS-C OK, once each.'
+    if ($StageD) {
+        Write-Host 'Both chats can reach AstrBot and SQLite. Only NS-D p1, p2 and g1 replies are enabled.'
+    } else {
+        Write-Host 'Only /nsc in private or @this account /nsc in the group receives NS-C OK, once each.'
+    }
     $config = Get-Content -Raw (Join-Path $PSScriptRoot '../config/config.example.json') | ConvertFrom-Json
     $config.account.expectedUin = Read-TrialNumber '1/3  QQ number that will log in'
     $targets = @{
@@ -17,9 +23,18 @@ try {
         groupUin = Read-TrialNumber '3/3  Test group number'
     }
     if ($targets.privateUin -eq $config.account.expectedUin) { throw 'Peer must be another account' }
-    $config | Add-Member -NotePropertyName trial -NotePropertyValue $targets
+    if ($StageD) {
+        $config | Add-Member -NotePropertyName access -NotePropertyValue @{
+            allowAllPrivate = $false
+            allowAllGroups = $false
+            privateUins = @($targets.privateUin)
+            groupUins = @($targets.groupUin)
+        }
+    } else {
+        $config | Add-Member -NotePropertyName trial -NotePropertyValue $targets
+    }
     $config.network.websocketClients[0].heartInterval = 5000
-    $config | ConvertTo-Json -Depth 8 -Compress | docker exec -i napsakuraneko-c sh -ec 'cd /run/napsakuraneko; umask 077; set -C; cat > trial.pending; napsakuraneko check-config --config /run/napsakuraneko/trial.pending; ln trial.pending config.json'
+    $config | ConvertTo-Json -Depth 8 -Compress | docker exec -i $container sh -ec 'cd /run/napsakuraneko; umask 077; set -C; cat > trial.pending; napsakuraneko check-config --config /run/napsakuraneko/trial.pending; ln trial.pending config.json'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot start this trial. Check the container status.' }
 } catch {
     Read-Host 'Trial setup failed. Press Enter to close' | Out-Null

@@ -38,8 +38,11 @@ private:
     std::size_t items_{}, bytes_{};
     std::map<Key, std::deque<Task>> sends_;
     TrialRoute direct_, group_;
+    TextCheck check_;
     TrialRoute& route(const Peer& peer) { return peer.group() ? group_ : direct_; }
     std::size_t members_{}, member_failures_{};
+    std::size_t reported_{}, duplicates_{}, confirmed_{}, unknown_{}, rejected_{};
+    bool permitted(const Peer& peer) const;
     bool login_busy_{};
 
     Status state() const;

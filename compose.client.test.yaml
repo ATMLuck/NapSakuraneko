@@ -1,0 +1,10 @@
+# Overlay for a single interactive check. Do not use the persistent state volume.
+services:
+  client:
+    environment:
+      NS_CLIENT_SETUP: interactive
+    volumes: !override
+      - qq_profile:/home/probe/.config/QQ
+      - onebot_secret:/run/secrets:ro
+    tmpfs:
+      - /var/lib/napsakuraneko:uid=11001,gid=11001,mode=0700,size=32m

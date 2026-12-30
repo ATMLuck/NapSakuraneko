@@ -2,6 +2,7 @@
 const { app, BrowserWindow } = require('electron')
 const { connect } = require('./ipc.cjs')
 const { Messages, decimal, listener } = require('./messages.cjs')
+const { ClientMessages, clientScope } = require('./client.cjs')
 const { launch } = require('./session.cjs')
 const { version } = require('../package.json')
 
@@ -10,6 +11,11 @@ const getSession = launch(() => require('../application.asar/app_launcher/index.
 
 let native, login, loginEvents, confirmedUin = '', messages, currentUin = ''
 let scope, report
+const clientMode = process.env.NS_QQ_CLIENT === '1'
+function client(binding, event) {
+  scope = clientScope(binding)
+  report = event
+}
 function trial(binding, event) {
   if (!binding || !['account','private','group'].every(k =>
     typeof binding[k] === 'string' && decimal(binding[k])) || binding.account === binding.private)
@@ -111,7 +117,8 @@ async function status() {
     if (service) {
       detail = 'listener_missing'
       if (typeof service.addKernelMsgListener === 'function') {
-        const next = new Messages(service, () => isLogin(globalThis.loginWin) || !mainWindow() ||
+        const Adapter = clientMode ? ClientMessages : Messages
+        const next = new Adapter(service, () => isLogin(globalThis.loginWin) || !mainWindow() ||
           currentUin !== uin ? '' : decimal(globalThis.authData?.uin),
           scope ? () => globalThis.authData?.uid : undefined)
         if (scope) {
@@ -161,6 +168,7 @@ function close() {
 }
 
 const adapter = { status, request, close }
-if (process.env.NS_QQ_TRIAL === '1') adapter.trial = trial
+if (clientMode) adapter.client = client
+else if (process.env.NS_QQ_TRIAL === '1') adapter.trial = trial
 app.whenReady().then(() => connect(version, adapter, () => app.quit()))
 app.once('before-quit', close)

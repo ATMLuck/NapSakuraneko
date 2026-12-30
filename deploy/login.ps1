@@ -1,7 +1,7 @@
 # The only image source is the QR element of the in-container Linux QQ login window.
-param([switch]$StageC)
-$container = if ($StageC) { 'napsakuraneko-c' } else { 'napsakuraneko-a' }
-$program = if ($StageC) { 'napsakuraneko' } else { 'qq-probe' }
+param([switch]$StageC, [switch]$StageD)
+$container = if ($StageD) { 'napsakuraneko-d' } elseif ($StageC) { 'napsakuraneko-c' } else { 'napsakuraneko-a' }
+$program = if ($StageC -or $StageD) { 'napsakuraneko' } else { 'qq-probe' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing

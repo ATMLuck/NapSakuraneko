@@ -33,6 +33,7 @@ class Bridge {
     boost::asio::steady_timer write_deadline_;
     const std::string self_;
     const std::optional<Trial> trial_;
+    const std::optional<Access> access_;
     std::string state_ = "disconnected", detail_;
     std::shared_ptr<Socket> socket_;
     std::set<std::string> capabilities_;
@@ -54,6 +55,7 @@ public:
     void stop();
     bool online() const { return online_; }
     Json status() const;
+    Json capabilities() const;
     bool login_ready(bool qr) const;
     std::uint64_t epoch() const { return epoch_; }
     bool supports(const std::string& capability) const { return capabilities_.contains(capability); }

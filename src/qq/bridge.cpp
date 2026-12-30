@@ -25,7 +25,8 @@ void close(io::local::stream_protocol::socket& socket) {
 } // namespace
 
 Bridge::Bridge(io::io_context& io, const Config& config, const std::string& path)
-    : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self), trial_(config.trial) {}
+    : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self),
+      trial_(config.trial), access_(config.access) {}
 
 bool Bridge::login_ready(bool qr) const {
     return state_ == "login" && supports(qr ? "session.qr" : "session.continue") &&
@@ -34,6 +35,15 @@ bool Bridge::login_ready(bool qr) const {
 
 Json Bridge::status() const {
     return {{"bridge",!!socket_},{"state",state_},{"detail",detail_},{"qrReady",login_ready(true)}};
+}
+
+Json Bridge::capabilities() const {
+    Json caps = Json::object();
+    for (auto name : {"session.status","session.qr","session.continue","session.info","message.receive",
+                      "message.send","message.recalled","message.recall","member.get","user.get",
+                      "mention.receive","mention.send","reply.receive","reply.send","image.receive","image.send"})
+        caps[name] = socket_ && !session_.empty() && supports(name);
+    return caps;
 }
 
 void Bridge::start() {
@@ -93,12 +103,15 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
             const auto& caps = j.at("capabilities");
             const auto build = j.value("bridgeBuild","");
             check(j.at("kind") == "hello" && caps.is_array() && caps.size() <= 32 &&
-                  build != "stage-a" && (build == "stage-c") == trial_.has_value());
+                  build != "stage-a" && (build == "stage-c") == trial_.has_value() &&
+                  (build == "stage-d") == access_.has_value());
             for (const auto& cap : caps) capabilities_.insert(cap.get<std::string>());
             check(supports("session.status"));
             session_ = nonce();
             Json reply{{"v",1},{"kind","welcome"},{"session",session_}};
             if (trial_) reply["trial"] = {{"account",self_},{"private",trial_->direct},{"group",trial_->group}};
+            if (access_) reply["access"] = {{"account",self_},{"allowAllPrivate",access_->all_private},
+                {"allowAllGroups",access_->all_groups},{"privateUins",access_->users},{"groupUins",access_->groups}};
             auto welcome = frame(reply);
             co_await io::async_write(*s, io::buffer(welcome), use_awaitable);
         } else packet(j);

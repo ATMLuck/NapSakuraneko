@@ -3,7 +3,10 @@ set -eu
 umask 077
 program=qq-probe
 args=(serve)
-if [[ "${NS_QQ_TRIAL:-}" == 1 ]]; then
+if [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-}" != interactive ]]; then
+  program=napsakuraneko
+  args+=(--config /etc/napsakuraneko/config.json)
+elif [[ "${NS_QQ_TRIAL:-}" == 1 || "${NS_QQ_CLIENT:-}" == 1 ]]; then
   program=napsakuraneko
   config=/run/napsakuraneko/config.json
   # The operator supplies fresh targets into tmpfs on each start.
@@ -29,6 +32,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 for i in {1..50}; do
+  kill -0 "$core" 2>/dev/null || exit 1
   if "$program" status >/dev/null 2>&1; then break; fi
   sleep 0.1
 done

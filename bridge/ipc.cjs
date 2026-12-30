@@ -57,19 +57,26 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
   const read = reader(packet => {
     if (packet.v !== 1) throw new Error()
     if (!session && packet.kind === 'welcome' && /^[0-9a-f]{32}$/.test(packet.session)) {
-      if (adapter.trial) adapter.trial(packet.trial, event)
+      if (adapter.client) {
+        if (packet.trial) throw new Error()
+        adapter.client(packet.access, event)
+      } else if (packet.access) throw new Error()
+      else if (adapter.trial) adapter.trial(packet.trial, event)
       else if (packet.trial) throw new Error()
       session = packet.session
       timer = setInterval(report, 3000)
       void report()
     } else if (session && packet.session === session && packet.kind === 'request' &&
-               typeof packet.id === 'string' && working < (adapter.trial ? 8 : 1)) {
-      void request(packet)
+               typeof packet.id === 'string') {
+      if (working >= (adapter.client ? 32 : adapter.trial ? 8 : 1))
+        write({kind:'result',id:packet.id,outcome:'rejected',data:{}})
+      else void request(packet)
     } else throw new Error()
   })
   client.on('connect', () => write({
-    kind: 'hello', clientBuild: build, bridgeBuild: adapter.trial ? 'stage-c' : 'stage-a',
-    capabilities: ['session.status', 'session.qr', 'session.continue', 'message.receive', 'message.send']
+    kind: 'hello', clientBuild: build, bridgeBuild: adapter.client ? 'stage-d' : adapter.trial ? 'stage-c' : 'stage-a',
+    capabilities: ['session.status', 'session.qr', 'session.continue', 'message.receive', 'message.send',
+      ...(adapter.client ? ['mention.receive'] : [])]
   }))
   client.on('data', chunk => { try { read(chunk) } catch { client.destroy() } })
   client.on('error', () => client.destroy())
@@ -78,6 +85,7 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
     adapter.close()
     stop()
   })
+  return client
 }
 
 module.exports = { connect, reader, encode }

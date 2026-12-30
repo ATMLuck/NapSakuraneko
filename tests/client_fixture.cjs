@@ -120,7 +120,7 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
       close:()=>adapter.close()
     },()=>{},dir+'/bridge.sock')
     await until(async()=>callbacks && (await cli('status','--json')).wsGeneration,'WS handshake',12000)
-    return {sent,removed,queries,recalled,cli,emit,client,close,receive:(...items)=>{
+    return {sent,removed,queries,recalled,cli,emit,client,close,pending:()=>adapter.pending.size,receive:(...items)=>{
       items.forEach(remember)
       callbacks.onRecvMsg(items)
     }}

@@ -4,13 +4,15 @@ const { connect } = require('./ipc.cjs')
 const { Messages, decimal, listener } = require('./messages.cjs')
 const { ClientMessages, clientScope } = require('./client.cjs')
 const { launch } = require('./session.cjs')
+const { connection } = require('./connection.cjs')
+const { savedButton } = require('./login.cjs')
 const { version } = require('../package.json')
 
 // Use the installed app's own launch flow and visible login page.
 const getSession = launch(() => require('../application.asar/app_launcher/index.js'))
 
 let native, login, loginEvents, confirmedUin = '', messages, currentUin = ''
-let scope, report
+let scope, report, notify, lost = '', revision = 0
 const clientMode = process.env.NS_QQ_CLIENT === '1'
 function client(binding, event) {
   scope = clientScope(binding)
@@ -39,25 +41,36 @@ function clearAccount() {
   confirmedUin = ''
 }
 
+function logout(reason) {
+  ++revision
+  lost = reason
+  clearAccount()
+  void notify?.()
+}
+
 function watchLogin() {
   if (login) return
   native = require('../wrapper.node')
   const service = native.NodeIKernelLoginService.get()
   loginEvents = listener({
-    onLoginSuccess(user) { confirmedUin = decimal(user?.uin) },
-    onLogout: clearAccount, onKickedOffLine: clearAccount, onLoginFailed: clearAccount
+    onLoginSuccess(user) {
+      ++revision
+      confirmedUin = decimal(user?.uin)
+      lost = ''
+      void notify?.()
+    },
+    onLogout: () => logout('logged_out'),
+    // The login service itself can log out during the handoff to the NT
+    // session. Before subscription it has no active message session to end.
+    onLogoutSucceed() { if (messages) logout('logged_out') },
+    onKickedOffLine: () => logout('kicked'), onLoginFailed: () => logout('login_failed')
   })
   service.addKernelLoginListener(loginEvents)
   login = service
 }
 
 // Read only geometry/state, never the URL, challenge bytes or surrounding profile.
-const quickButton = `(()=>{
-  const panel = document.querySelector('.login-new-panel .quick-page')
-  const btn = panel?.querySelector('button.login-btn')
-  if (panel?.querySelector('.account-list--single .avatar-item.is-selected') &&
-      btn?.clientWidth && btn.innerText.trim() === '登录' && !btn.disabled) return btn
-})()`
+const quickButton = `(${savedButton.toString()})()`
 const region = `(()=>{
   if (${quickButton}) return { detail: 'quick_login' }
   const box = document.querySelector('.qr-code-img')
@@ -85,7 +98,7 @@ async function qr() {
   return { outcome: 'confirmed', data: { png: image.toPNG().toString('base64') } }
 }
 
-async function status() {
+async function readStatus() {
   const win = globalThis.loginWin
   if (isLogin(win)) {
     disable()
@@ -93,6 +106,7 @@ async function status() {
     const { detail } = await win.webContents.executeJavaScript(region)
     return { state: 'login', detail }
   }
+  if (lost) return { state:'offline', detail:lost }
   const main = mainWindow()
   if (!main) {
     disable()
@@ -109,6 +123,25 @@ async function status() {
   if (scope && uin !== scope.account) {
     disable()
     return { state: 'online', uin } // The core will close the mismatched session.
+  }
+  let link = {}
+  if (clientMode) {
+    const before = revision
+    const session = getSession()
+    if (!session) {
+      disable()
+      return {state:'unavailable',detail:'session_missing'}
+    }
+    link = await connection(session)
+    if (lost || before !== revision || isLogin(globalThis.loginWin) || !mainWindow() ||
+        decimal(globalThis.authData?.uin)!==uin) {
+      disable()
+      return {state:'offline',detail:lost || 'identity_missing'}
+    }
+    if (link.state) {
+      disable()
+      return link
+    }
   }
   currentUin = uin
   let detail = 'session_missing'
@@ -132,13 +165,49 @@ async function status() {
     }
   }
   if (scope && !messages) return { state: 'unavailable', detail }
-  return { state: 'online', uin, receive: !!messages, send: !!messages?.canSend,
+  return { state: 'online', uin, ...link, receive: !!messages, send: !!messages?.canSend,
            features:messages?.features,
            detail: messages ? messages.detail || messages.members?.detail || 'main_window' : detail }
 }
 
+let pendingStatus
+function status() {
+  // Native connection queries can be asynchronous. Only one poll may install
+  // listeners, even while a burst of application requests arrives.
+  return pendingStatus ??= readStatus().catch(() => {
+    disable()
+    return {state:'unavailable'}
+  }).finally(() => { pendingStatus = undefined })
+}
+
 async function request(packet, event) {
   if (packet.name === 'session.qr') return qr()
+  if (clientMode && packet.name === 'session.refresh') {
+    const win = globalThis.loginWin
+    if (!isLogin(win) || currentUin) return {outcome:'rejected'}
+    const clicked = await win.webContents.executeJavaScript(`(()=>{
+      if ((${region}).detail !== 'qr_expired') return false
+      const buttons = document.querySelectorAll('.qr-code .expired.refresh button')
+      const button = buttons[0]
+      if (buttons.length !== 1 || !button.clientWidth || button.disabled ||
+          !/^(刷新|重试|重新获取二维码)$/.test(button.innerText.trim())) return false
+      button.click()
+      return true
+    })()`)
+    if (clicked) {
+      const end = Date.now()+Math.min(3500,packet.timeoutMs-200)
+      while (Date.now()<end && isLogin(win) && !currentUin) {
+        await new Promise(resolve=>setTimeout(resolve,200))
+        if (!isLogin(win) || currentUin) break
+        const updated=await win.webContents.executeJavaScript(region)
+        if (updated.detail === 'qr_ready') {
+          void notify?.()
+          return {outcome:'confirmed'}
+        }
+      }
+    }
+    return {outcome:'rejected'}
+  }
   if (packet.name === 'session.continue') {
     const win = globalThis.loginWin
     if (!isLogin(win) || currentUin) return { outcome: 'rejected' }
@@ -167,11 +236,13 @@ async function request(packet, event) {
 }
 
 function close() {
+  notify = undefined
+  ++revision
   clearAccount()
   try { login?.removeKernelLoginListener(loginEvents) } catch {}
 }
 
-const adapter = { status, request, close }
+const adapter = { status, request, close, observe(fn) { notify = fn } }
 if (clientMode) adapter.client = client
 else if (process.env.NS_QQ_TRIAL === '1') adapter.trial = trial
 app.whenReady().then(() => connect(version, adapter, () => app.quit()))

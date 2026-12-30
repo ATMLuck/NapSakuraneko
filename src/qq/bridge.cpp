@@ -28,21 +28,32 @@ Bridge::Bridge(io::io_context& io, const Config& config, const std::string& path
     : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self),
       trial_(config.trial), access_(config.access) {}
 
-bool Bridge::login_ready(bool qr) const {
-    return state_ == "login" && supports(qr ? "session.qr" : "session.continue") &&
-           detail_ == (qr ? "qr_ready" : "quick_login");
+bool Bridge::login_ready(std::string_view command) const {
+    if (state_ != "login" || !socket_ || !socket_->is_open()) return false;
+    if (command == "login") return detail_ == "qr_ready" && supports("session.qr");
+    if (command == "refresh-login") return detail_ == "qr_expired" && supports("session.refresh");
+    return command == "continue-login" && detail_ == "quick_login" && supports("session.continue");
 }
 
 Json Bridge::status() const {
-    return {{"bridge",!!socket_},{"state",state_},{"detail",detail_},{"qrReady",login_ready(true)}};
+    auto age = last_report_ == Deadline{} ? -1 :
+        duration_cast<milliseconds>(steady_clock::now()-last_report_).count();
+    return {{"bridge",socket_ && socket_->is_open() && !session_.empty()},{"state",state_},{"detail",detail_},
+            {"online",online_},{"identity",online_ ? "matched" : state_ == "mismatch" ? "mismatch" : "unverified"},
+            {"qrReady",login_ready("login")},{"canContinue",login_ready("continue-login")},
+            {"canRefresh",login_ready("refresh-login")},{"lastReportAgeMs",age},
+            {"qqEpoch",epoch_},{"bridgeGeneration",connections_},{"qqDisconnects",losses_},
+            {"qqRecoveries",logins_ ? logins_-1 : 0},{"lastOfflineReason",last_loss_},
+            {"clientVersion",client_build_},{"msfState",msf_}};
 }
 
 Json Bridge::capabilities() const {
     Json caps = Json::object();
-    for (auto name : {"session.status","session.qr","session.continue","session.info","message.receive",
+    for (auto name : {"session.status","session.qr","session.continue","session.refresh","session.info","message.receive",
                       "message.send","message.recalled","message.recall","member.get","user.get",
                       "mention.receive","mention.send","reply.receive","reply.send","image.receive","image.send"})
-        caps[name] = socket_ && !session_.empty() && supports(name);
+        caps[name] = socket_ && socket_->is_open() && !session_.empty() && supports(name) &&
+                     (online_ || std::string_view(name).starts_with("session."));
     return caps;
 }
 
@@ -55,7 +66,11 @@ void Bridge::stop() {
     offline();
 }
 void Bridge::offline(bool mismatch) {
-    if (online_) ++epoch_;
+    if (online_) {
+        ++epoch_;
+        ++losses_;
+        last_loss_ = detail_.empty() ? state_ : detail_;
+    }
     online_ = false;
     for (auto& [_, p] : pending_) p->timer.cancel();
     pending_.clear();
@@ -76,11 +91,16 @@ awaitable<void> Bridge::accept() {
         socket_ = s;
         session_.clear();
         capabilities_.clear();
+        last_report_ = {};
+        msf_ = -1;
+        client_build_.clear();
         seq_ = 0;
         io::co_spawn(io_, read(s), [this, s](std::exception_ptr) {
             close(*s);
             if (state_ != "mismatch") state_ = "disconnected";
+            ++page_;
             detail_.clear();
+            msf_ = -1;
             offline();
             socket_.reset();
             writing_ = false;
@@ -91,8 +111,16 @@ awaitable<void> Bridge::accept() {
 awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
     io::steady_timer timeout(io_);
     for (;;) {
-        timeout.expires_after(session_.empty() ? 5s : 35s);
-        timeout.async_wait([s](auto ec) { if (!ec) close(*s); });
+        // Other traffic must not keep an obsolete login alive indefinitely.
+        timeout.expires_at(last_report_ == Deadline{} ? steady_clock::now() + 5s : last_report_ + 35s);
+        timeout.async_wait([this,s](auto ec) {
+            if (!ec && socket_ == s) {
+                state_ = "unavailable";
+                detail_ = "status_timeout";
+                offline();
+                close(*s);
+            }
+        });
         Header header;
         co_await io::async_read(*s, io::buffer(header), use_awaitable);
         std::string body(length(header), '\0');
@@ -107,6 +135,12 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
                   (build == "stage-d") == access_.has_value());
             for (const auto& cap : caps) capabilities_.insert(cap.get<std::string>());
             check(supports("session.status"));
+            const auto version = j.value("clientBuild","");
+            if (version.size() <= 32 && std::count(version.begin(),version.end(),'.') >= 2 &&
+                version.find_first_not_of("0123456789.-") == version.npos) client_build_ = version;
+            ++connections_;
+            state_ = "starting";
+            last_report_ = steady_clock::now();
             session_ = nonce();
             Json reply{{"v",1},{"kind","welcome"},{"session",session_}};
             if (trial_) reply["trial"] = {{"account",self_},{"private",trial_->direct},{"group",trial_->group}};
@@ -137,8 +171,14 @@ void Bridge::packet(const Json& j) {
     const auto& data = j.at("data");
     if (name == "session.status") {
         // Allow only known labels into the local status output.
+        last_report_ = steady_clock::now();
+        msf_ = -1;
+        if (data.contains("msf") && data.at("msf").is_number_integer() &&
+            data.at("msf") >= 0 && data.at("msf") <= 16) msf_ = data.at("msf").get<int>();
+        const auto previous = detail_;
         detail_.clear();
         for (auto label : {"quick_login","qr_ready","qr_expired","waiting_for_qr","confirm_phone",
+                           "network_down","msf_offline","msf_unavailable","logged_out","kicked","login_failed",
                            "main_window","identity_missing","session_missing","listener_missing","send_missing",
                            "mention_unresolved","member_uid_missing","member_lookup_failed","member_not_found",
                            "member_name_missing","member_identity_mismatch","source_missing","source_invalid","recall_unconfirmed",
@@ -146,10 +186,13 @@ void Bridge::packet(const Json& j) {
                            "image_download","image_path","image_copy","image_upload","image_echo"}) {
             if (data.value("detail","") == label) detail_ = label;
         }
+        if (previous != detail_ || data.at("state") != state_) ++page_;
         if (data.at("state") != "online") {
             state_ = data.at("state") == "login" ? "login" :
+                     data.at("state") == "offline" ? "offline" :
                      data.at("state") == "starting" ? "starting" : "unavailable";
             if (online_) offline();
+            else if (network_down() && previous != detail_) changed(false,{});
             return;
         }
         if (!data.contains("uin") || data.at("uin") != self_) {
@@ -158,13 +201,13 @@ void Bridge::packet(const Json& j) {
             close(*socket_);
             return;
         }
-        if (access_ && data.contains("features")) {
+        if (access_) {
             for (auto cap : {"member.get","mention.send","reply.send","message.recall","image.send","image.receive"}) {
-                if (data.at("features").value(cap,false)) capabilities_.insert(cap);
+                if (data.contains("features") && data.at("features").value(cap,false)) capabilities_.insert(cap);
                 else capabilities_.erase(cap);
             }
         }
-        if (!online_) ++epoch_;
+        if (!online_) { ++epoch_; ++logins_; }
         state_ = "online";
         online_ = true;
         changed(false, data.value("nickname", ""));
@@ -176,7 +219,8 @@ void Bridge::packet(const Json& j) {
 
 awaitable<Result> Bridge::call(const std::string& id, const std::string& name, const Json& data,
                                Deadline end, std::function<bool()> valid, bool& delivered) {
-    if ((!online_ && name != "session.qr" && name != "session.continue") || !valid()) co_return Result{};
+    if ((!online_ && name != "session.qr" && name != "session.continue" && name != "session.refresh") ||
+        !valid()) co_return Result{};
     Json packet{{"v",1},{"kind","request"},{"name",name},{"session",session_},{"id",id},{"data",data}};
     auto p = std::make_shared<Pending>(Pending{io::steady_timer(io_, end), std::move(valid), delivered,
                                                std::move(packet), {}, {}});

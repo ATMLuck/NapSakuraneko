@@ -20,7 +20,7 @@ struct Trial {
     std::string direct, group;
 };
 struct Access {
-    bool all_private{}, all_groups{}, validation{}, features{}, mention_only{}, images{};
+    bool all_private{}, all_groups{}, validation{}, features{}, mention_only{}, images{}, login_only{};
     std::set<std::string> users, groups;
     bool allows(bool group, const std::string& uin) const {
         return group ? all_groups || groups.contains(uin) : all_private || users.contains(uin);

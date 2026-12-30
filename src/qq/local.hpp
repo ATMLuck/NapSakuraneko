@@ -61,23 +61,29 @@ struct Deadline {
     }
 };
 
+inline awaitable<Json> exchange_admin(Connection s, std::filesystem::path root, Json request) {
+    Deadline timeout(*s);
+    timeout.arm(s,22s);
+    co_await s->async_connect(Local::endpoint((root / "admin.sock").string()),use_awaitable);
+    if (!same_user(s->native_handle())) throw std::runtime_error("admin peer");
+    co_await write_frame(*s,std::move(request));
+    co_return co_await read_frame(*s);
+}
+
+inline Json query_admin(const std::filesystem::path& root, const Json& request) {
+    io::io_context ctx;
+    auto result = io::co_spawn(ctx,exchange_admin(std::make_shared<Socket>(ctx),root,request),
+                               io::bind_executor(ctx.get_executor(),io::use_future));
+    ctx.run();
+    return result.get();
+}
+
 inline int request_admin(const std::filesystem::path& root, const Json& request, const std::string& cmd) {
     if (cmd == "login" && isatty(STDOUT_FILENO)) {
         std::cerr << "Use the local login viewer.\n";
         return 2;
     }
-    io::io_context ctx;
-    Socket s(ctx);
-    ::alarm(22);
-    s.connect(Local::endpoint((root / "admin.sock").string()));
-    if (!same_user(s.native_handle())) return 2;
-    auto body = ns::frame(request);
-    io::write(s, io::buffer(body));
-    ns::Header header;
-    io::read(s, io::buffer(header));
-    std::string response(ns::length(header), '\0');
-    io::read(s, io::buffer(response));
-    auto out = decode(response);
+    auto out = query_admin(root,request);
     std::cout << out.dump() << '\n';
     return out.contains("error") || out.value("outcome", "confirmed") != "confirmed" ? 1 : 0;
 }

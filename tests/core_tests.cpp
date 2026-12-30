@@ -445,6 +445,17 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     ASSERT_TRUE(locked.access);
     EXPECT_TRUE(locked.access->empty());
     EXPECT_FALSE(locked.access->allows(false,"20001"));
+    setenv("NS_CLIENT_SETUP","login",1);
+    EXPECT_TRUE(load().access->login_only);
+    EXPECT_TRUE(load().access->validation);
+    for (auto bad : {R"({"allowAllPrivate":true})",R"({"allowAllGroups":true})",
+                     R"({"privateUins":["20001"]})",R"({"groupUins":["30001"]})"}) {
+        j["access"] = Json::parse(bad);
+        EXPECT_THROW(load(),std::exception);
+    }
+    j.erase("access");
+    EXPECT_THROW(load(),std::exception);
+    unsetenv("NS_CLIENT_SETUP");
     j["access"] = {{"allowAllPrivate",true},{"groupUins",{"30001","30002"}}};
     auto mixed = load();
     EXPECT_TRUE(mixed.access->allows(false,"20001"));

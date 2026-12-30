@@ -1,5 +1,5 @@
 # No IDs in Docker arguments, host files or environment variables.
-param([switch]$StageD)
+param([switch]$StageD, [switch]$LoginOnly)
 $ErrorActionPreference = 'Stop'
 $container = if ($StageD) { 'napsakuraneko-d' } else { 'napsakuraneko-c' }
 $Host.UI.RawUI.WindowTitle = "NapSakuraneko | $container targets"
@@ -11,24 +11,29 @@ function Read-TrialNumber([string]$prompt) {
     return $value
 }
 try {
-    if ($StageD) {
+    if ($LoginOnly -and !$StageD) { throw 'Requires -StageD' }
+    if ($LoginOnly) {
+        Write-Host 'Login check only. Both allowlists must stay empty.'
+    } elseif ($StageD) {
         Write-Host 'Both chats can reach AstrBot and SQLite. Use only the selected test commands.'
     } else {
         Write-Host 'Only /nsc in private or @this account /nsc in the group receives NS-C OK, once each.'
     }
     $config = Get-Content -Raw (Join-Path $PSScriptRoot '../config/config.example.json') | ConvertFrom-Json
-    $config.account.expectedUin = Read-TrialNumber '1/3  QQ number that will log in'
-    $targets = @{
-        privateUin = Read-TrialNumber '2/3  Private peer QQ number'
-        groupUin = Read-TrialNumber '3/3  Test group number'
+    $config.account.expectedUin = Read-TrialNumber 'QQ number that will log in'
+    if (!$LoginOnly) {
+        $targets = @{
+            privateUin = Read-TrialNumber '2/3  Private peer QQ number'
+            groupUin = Read-TrialNumber '3/3  Test group number'
+        }
+        if ($targets.privateUin -eq $config.account.expectedUin) { throw 'Peer must be another account' }
     }
-    if ($targets.privateUin -eq $config.account.expectedUin) { throw 'Peer must be another account' }
     if ($StageD) {
         $config | Add-Member -NotePropertyName access -NotePropertyValue @{
             allowAllPrivate = $false
             allowAllGroups = $false
-            privateUins = @($targets.privateUin)
-            groupUins = @($targets.groupUin)
+            privateUins = @(if (!$LoginOnly) { $targets.privateUin })
+            groupUins = @(if (!$LoginOnly) { $targets.groupUin })
         }
     } else {
         $config | Add-Member -NotePropertyName trial -NotePropertyValue $targets

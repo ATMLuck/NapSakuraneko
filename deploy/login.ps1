@@ -30,8 +30,10 @@ $form.Controls.Add($button)
 $button.BringToFront()
 $button.Add_Click({
     $button.Enabled = $false
-    $label.Text = 'Confirm on your phone if prompted.'
-    docker exec $container $program continue-login | Out-Null
+    if ($button.Tag -eq 'refresh-login') { $label.Text = 'Requesting a fresh code ...' }
+    else { $label.Text = 'Confirm on your phone if prompted.' }
+    docker exec $container $program $button.Tag | Out-Null
+    if ($LASTEXITCODE -ne 0) { $button.Enabled = $true }
 })
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 3500
@@ -48,18 +50,29 @@ function Update-ProbePicture {
         $status = docker exec $container $program status | ConvertFrom-Json
         if (!$status.bridge) { throw 'Offline' }
         if ($status.state -eq 'online') { $form.Close(); return }
-        $button.Visible = $status.detail -eq 'quick_login'
+        $button.Visible = $status.detail -eq 'quick_login' -or $status.canRefresh
         if ($button.Visible) {
             Clear-ProbePicture
-            if ($button.Enabled) { $label.Text = 'Linux QQ found one account in this test profile.' }
+            $action = if ($status.canRefresh) { 'refresh-login' } else { 'continue-login' }
+            if ($button.Tag -ne $action) { $button.Enabled = $true }
+            $button.Tag = $action
+            if ($status.canRefresh) {
+                $button.Text = 'Refresh QR code'
+                if ($button.Enabled) { $label.Text = 'The QR code has expired.' }
+            } else {
+                $button.Text = 'Log in with the saved QQ account'
+                if ($button.Enabled) { $label.Text = 'Linux QQ found one account in this profile.' }
+            }
             return
         }
+        $button.Enabled = $true
         if (!$status.qrReady) {
             Clear-ProbePicture
             $label.Text = 'Linux QQ  /  ' + $status.detail
             return
         }
-        $reply = docker exec $container $program login | ConvertFrom-Json
+        $viewerArgs = if ($StageC -or $StageD) { @('login','--viewer') } else { @('login') }
+        $reply = docker exec $container $program @viewerArgs | ConvertFrom-Json
         if (!$reply.png) { throw 'QR not ready' }
         $stream = [IO.MemoryStream]::new([Convert]::FromBase64String($reply.png))
         try {

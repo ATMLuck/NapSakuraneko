@@ -12,6 +12,13 @@ Reverse::Reverse(io::io_context& ctx, const Config& cfg)
     }
 }
 
+const char* Reverse::state() const {
+    if (connected_) return "connected";
+    if (!enabled_) return "waiting_qq";
+    if (wire_) return "connecting";
+    return auth_failed_ ? "auth_failed" : "backoff";
+}
+
 void Reverse::online(bool value) {
     if (enabled_ == value) return;
     enabled_ = value;
@@ -33,6 +40,7 @@ void Reverse::start() {
         if (epoch_ != gen || !wire_) return;
         if (!enabled_) return lost(false);
         connected_ = true;
+        last_beat_ = 0;
         since_ = steady_clock::now();
         enqueue(meta(false));
         pulse();
@@ -45,7 +53,11 @@ void Reverse::start() {
     };
     wire_->written = [this, gen] {
         if (generation() != gen) return;
-        bytes_ -= queue_.front()->size();
+        if (queue_.front().heartbeat) {
+            ++sent_beats_;
+            last_beat_ = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+        }
+        bytes_ -= queue_.front().payload->size();
         queue_.pop_front();
         if (!queue_.empty()) write();
     };
@@ -61,6 +73,8 @@ void Reverse::lost(bool auth) {
     queue_.clear();
     bytes_ = slots_ = reserved_ = 0;
     if (!enabled_) return;
+    ++failures_;
+    auth_failed_ = auth;
     std::cerr << (auth ? "WS authentication rejected, check token\n" : "WS disconnected, retry scheduled\n");
     if (auth) backoff_ = cfg_.retry_max;
     const auto wait = std::uniform_int_distribution<int>(backoff_ * 3 / 4, backoff_)(random_);
@@ -75,7 +89,7 @@ void Reverse::pulse() {
         if (ec || generation() != gen) return;
         auto frame = meta(true);
         if (!space(frame.size())) return lost(false);
-        enqueue(std::move(frame));
+        enqueue(std::move(frame),true);
         ++pulses_;
         pulse();
     });
@@ -116,10 +130,10 @@ bool Reverse::event(Generation gen, std::string payload) {
     return true;
 }
 
-void Reverse::enqueue(std::string payload) {
+void Reverse::enqueue(std::string payload, bool heartbeat) {
     bytes_ += payload.size();
-    queue_.push_back(std::make_shared<std::string>(std::move(payload)));
+    queue_.push_back({std::make_shared<std::string>(std::move(payload)),heartbeat});
     if (queue_.size() == 1) write();
 }
-void Reverse::write() { wire_->write(queue_.front()); }
+void Reverse::write() { wire_->write(queue_.front().payload); }
 } // namespace ns

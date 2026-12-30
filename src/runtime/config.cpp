@@ -109,11 +109,15 @@ Config load_config(const std::string& file) {
         rule.mention_only = mode == "mention";
         rule.features = mode == "features" || rule.mention_only;
         rule.images = mode == "images";
-        check(mode == "file" || mode == "interactive" || rule.features || rule.images);
+        rule.login_only = mode == "login";
+        check(mode == "file" || mode == "interactive" || rule.features || rule.images || rule.login_only);
         rule.validation = mode != "file";
-        if (rule.validation)
+        if (rule.login_only) check(rule.empty());
+        else if (rule.validation)
             check(!rule.all_private && !rule.all_groups && rule.users.size() == 1 && rule.groups.size() == 1);
     }
+    if (auto* setup = std::getenv("NS_CLIENT_SETUP"); setup && std::string_view(setup) == "login")
+        check(cfg.access.has_value());
     if (j.contains("trial")) {
         const auto& t = j.at("trial");
         fields(t, {"privateUin","groupUin"});

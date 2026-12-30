@@ -3,6 +3,28 @@ const assert = require('node:assert/strict')
 const { reader, encode } = require('../bridge/ipc.cjs')
 const { decimal, Messages } = require('../bridge/messages.cjs')
 const { sessionProvider } = require('../bridge/session.cjs')
+const { savedButton } = require('../bridge/login.cjs')
+const vm = require('node:vm')
+function quick(panels) {
+  const document={querySelectorAll:selector=>panels.filter(p=>p.selector===selector)}
+  return vm.runInNewContext('('+savedButton.toString()+')()',{document})
+}
+const button = {clientWidth:100,innerText:'登录',disabled:false}
+function panel(old, count=1) {
+  const selector = old ? '.login-panel .auto-login .single-login' : '.login-new-panel .quick-page'
+  const avatar = old ? '.single-avatar' : '.account-list--single .avatar-item.is-selected'
+  return {selector,clientWidth:200,querySelectorAll:key=>key===avatar ? Array(count) :
+    key==='button.login-btn' ? [button] : []}
+}
+assert.equal(quick([panel(false)]),button)
+assert.equal(quick([panel(true)]),button)
+assert.equal(quick([panel(true,2)]),undefined)
+assert.equal(quick([panel(true),panel(false)]),undefined)
+button.disabled=true
+assert.equal(quick([panel(true)]),undefined)
+button.disabled=false
+button.innerText='其他'
+assert.equal(quick([panel(false)]),undefined)
 const startup = { getSessionIdList: () => new Map([['nt','current'],['gpro','unrelated']]) }
 const sdk = {
   NodeIQQNTStartupSessionWrapper: { create: () => startup },

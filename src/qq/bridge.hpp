@@ -34,7 +34,10 @@ class Bridge {
     const std::string self_;
     const std::optional<Trial> trial_;
     const std::optional<Access> access_;
-    std::string state_ = "disconnected", detail_;
+    std::string state_ = "disconnected", detail_, last_loss_, client_build_;
+    Deadline last_report_{};
+    std::uint64_t connections_{}, losses_{}, logins_{}, page_{};
+    int msf_ = -1;
     std::shared_ptr<Socket> socket_;
     std::set<std::string> capabilities_;
     std::string session_;
@@ -56,7 +59,9 @@ public:
     bool online() const { return online_; }
     Json status() const;
     Json capabilities() const;
-    bool login_ready(bool qr) const;
+    bool login_ready(std::string_view command) const;
+    std::uint64_t page() const { return page_; }
+    bool network_down() const { return !online_ && detail_ == "network_down"; }
     std::uint64_t epoch() const { return epoch_; }
     bool supports(const std::string& capability) const { return capabilities_.contains(capability); }
     boost::asio::awaitable<Result> call(const std::string& id, const std::string& name, const Json& data,

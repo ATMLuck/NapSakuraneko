@@ -6,6 +6,8 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <algorithm>
 #include <iostream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace ns {
 namespace io = boost::asio;
@@ -32,6 +34,13 @@ bool valid_route(const Peer& peer) {
                std::string::npos;
 }
 bool effect(Action action) { return action == Action::Send || action == Action::Recall; }
+Json permissions(const std::filesystem::path& dir) {
+    struct stat info{};
+    const bool directory = ::lstat(dir.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+    return {{"owned",directory && info.st_uid == geteuid()},
+            {"private",directory && (info.st_mode & 0077) == 0},
+            {"accessible",directory && ::access(dir.c_str(),R_OK|W_OK|X_OK) == 0}};
+}
 bool images(const std::vector<Segment>& parts) {
     return std::any_of(parts.begin(),parts.end(),[](auto& p){ return p.kind == Segment::Image; });
 }
@@ -53,7 +62,7 @@ Service::Service(io::io_context& io, const Config& config, Store& store, const s
       bridge_(io, config, path), ws_(io, config), cleanup_(io) {
     if (cfg_.access) media::initialize(media_dir_);
     bridge_.changed = [this](bool mismatch, std::string nickname) {
-        if (mismatch || stopping_) {
+        if (mismatch || stopping_ || bridge_.network_down()) {
             nickname_.clear();
             ws_.stop();
         } else {
@@ -103,9 +112,30 @@ bool Service::permitted(const Peer& peer) const {
 
 awaitable<Json> Service::manage(std::string cmd) {
     if (cmd == "status" || cmd == "doctor") {
+        Json directories;
+        if (cmd == "doctor") {
+            directories = co_await on_worker(db_,[this] {
+                Json checks{{"runtime",permissions(media_dir_.parent_path())},
+                            {"state",permissions(std::filesystem::path(cfg_.database).parent_path())}};
+                if (cfg_.access && std::getenv("NS_QQ_CLIENT"))
+                    checks["profile"] = permissions("/home/probe/.config/QQ");
+                return checks;
+            });
+        }
         auto out = bridge_.status();
-        out.update({{"ready",state().good},{"wsGeneration",ws_.generation()},{"heartbeatsQueued",ws_.pulses()},
+        out.update({{"live",!stopping_},{"ready",state().good},{"wsGeneration",ws_.generation()},
+                    {"wsState",ws_.state()},{"wsFailures",ws_.failures()},{"heartbeatsQueued",ws_.pulses()},
+                    {"heartbeatsWritten",ws_.sent_beats()},{"lastHeartbeatAt",ws_.last_beat()},
                     {"memberQueries",members_},{"memberFailures",member_failures_}});
+        out["storageHealthy"] = healthy_;
+        out["capabilities"] = bridge_.capabilities();
+        out["work"] = {{"items",items_},{"bytes",bytes_},{"droppedEvents",ws_.dropped()},
+                       {"wsItems",ws_.queued()},{"wsBytes",ws_.queued_bytes()}};
+        out["reason"] = stopping_ ? "stopping" : !healthy_ ? "storage_error" :
+            !bridge_.online() ? out.at("state").get<std::string>() :
+            !ws_.generation() ? ws_.state() :
+            cfg_.access && cfg_.access->empty() ? "no_conversations" :
+            !state().good ? "missing_capability" : "ready";
         if (cfg_.trial) {
             auto summary = [](const TrialRoute& r) {
                 return Json{{"reported",r.reported},{"send",r.outcome}};
@@ -116,7 +146,7 @@ awaitable<Json> Service::manage(std::string cmd) {
         out["mode"] = cfg_.access ? "client" : cfg_.trial ? "trial" : "core";
         if (cfg_.access) {
             const auto& rule = *cfg_.access;
-            out["access"] = {{"validation",rule.validation},{"features",rule.features},
+            out["access"] = {{"validation",rule.validation},{"loginOnly",rule.login_only},{"features",rule.features},
                              {"mentionOnly",rule.mention_only},{"images",rule.images},
                              {"allowAllPrivate",rule.all_private},{"allowAllGroups",rule.all_groups},
                              {"privateCount",rule.users.size()},{"groupCount",rule.groups.size()}};
@@ -125,9 +155,12 @@ awaitable<Json> Service::manage(std::string cmd) {
         }
         if (cmd == "doctor") {
             out["version"] = NS_VERSION;
-            out["storageHealthy"] = healthy_;
-            out["capabilities"] = bridge_.capabilities();
-            out["work"] = {{"items",items_},{"bytes",bytes_},{"droppedEvents",ws_.dropped()}};
+            out["directories"] = std::move(directories);
+            out["missingCapabilities"] = Json::array();
+            for (auto& [name,supported] : out.at("capabilities").items()) {
+                if (supported == false && name != "session.info" && name != "user.get" &&
+                    (bridge_.online() || name.starts_with("session."))) out["missingCapabilities"].push_back(name);
+            }
             out["recalls"] = {{"confirmed",recalls_},{"failed",failed_recalls_},
                                {"unknown",uncertain_recalls_},{"notices",notices_}};
             out["incomingReplies"] = quotes_;
@@ -140,19 +173,24 @@ awaitable<Json> Service::manage(std::string cmd) {
     }
     const bool qr = cmd == "login";
     Json rejected{{"error","unavailable"}};
-    if ((!qr && cmd != "continue-login") || stopping_ || login_busy_ || !bridge_.login_ready(qr))
+    if (stopping_ || login_busy_ || !bridge_.login_ready(cmd))
         co_return rejected;
-    const std::string id = nonce(), name = qr ? "session.qr" : "session.continue";
+    const auto page = bridge_.page();
+    const std::string id = nonce(), name = qr ? "session.qr" :
+        cmd == "refresh-login" ? "session.refresh" : "session.continue";
     const auto data = Json::object();
     bool delivered = false;
     login_busy_ = true;
     struct Reset { bool& busy; ~Reset() { busy = false; } } reset{login_busy_};
     auto result = co_await bridge_.call(id, name, data, steady_clock::now() + seconds(5),
-                                       [this,qr] { return !stopping_ && bridge_.login_ready(qr); }, delivered);
+                                       [this,page,&cmd] { return !stopping_ && page == bridge_.page() &&
+                                                                 bridge_.login_ready(cmd); }, delivered);
     if (result.error != Error::Ok) co_return rejected;
     Json out{{"outcome","confirmed"}};
     if (qr) {
-        if (!bridge_.login_ready(true) || !result.data.contains("png") || !result.data["png"].is_string())
+        if (page != bridge_.page() || !bridge_.login_ready(cmd) ||
+            !result.data.contains("png") || !result.data["png"].is_string() ||
+            result.data["png"].get_ref<const std::string&>().size() > 256*1024)
             co_return rejected;
         out["png"] = std::move(result.data["png"]);
     }

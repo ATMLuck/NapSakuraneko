@@ -50,7 +50,7 @@ async function run() {
       heartInterval:100,reconnectInterval:50,reconnectMaxInterval:100}]}}
   fs.writeFileSync(dir+'/config',JSON.stringify(config))
   fs.writeFileSync(dir+'/token','placeholder')
-  const cli = async cmd=>JSON.parse((await runFile(binary,[cmd],{env,encoding:'utf8'})).stdout)
+  const cli = async (...args)=>JSON.parse((await runFile(binary,args,{env,encoding:'utf8'})).stdout)
   const child = spawn(binary,['serve','--config',dir+'/config'],{env,stdio:'inherit'})
   async function wait(test) {
     for (let i=0;i<250;++i) {
@@ -111,7 +111,7 @@ async function run() {
     live = {state:'login',detail:'qr_ready'}
     emit('session.status',live)
     assert.equal((await cli('status')).qrReady,true)
-    assert.equal((await cli('login')).png,'synthetic')
+    assert.equal((await cli('login','--viewer')).png,'synthetic')
     live = {state:'online',uin:account}
     emit('session.status',live)
     await wait(()=>connected===1)

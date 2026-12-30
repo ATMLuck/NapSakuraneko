@@ -36,6 +36,7 @@ USER probe
 
 FROM sdk AS build
 COPY CMakeLists.txt CMakePresets.json vcpkg.json ./
+COPY include include
 COPY src src
 COPY tests tests
 COPY bridge bridge

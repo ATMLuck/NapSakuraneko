@@ -105,7 +105,11 @@ Config load_config(const std::string& file) {
         rule.groups = targets(a, "groupUins", rule.all_groups);
         check(!rule.users.contains(self));
         const auto* setup = std::getenv("NS_CLIENT_SETUP");
-        rule.validation = setup && std::string_view(setup) == "interactive";
+        const std::string_view mode = setup ? setup : "file";
+        rule.mention_only = mode == "mention";
+        rule.features = mode == "features" || rule.mention_only;
+        check(mode == "file" || mode == "interactive" || rule.features);
+        rule.validation = mode != "file";
         if (rule.validation)
             check(!rule.all_private && !rule.all_groups && rule.users.size() == 1 && rule.groups.size() == 1);
     }

@@ -140,7 +140,9 @@ void Bridge::packet(const Json& j) {
         detail_.clear();
         for (auto label : {"quick_login","qr_ready","qr_expired","waiting_for_qr","confirm_phone",
                            "main_window","identity_missing","session_missing","listener_missing","send_missing",
-                           "mention_unresolved"}) {
+                           "mention_unresolved","member_uid_missing","member_lookup_failed","member_not_found",
+                           "member_name_missing","member_identity_mismatch","source_missing","source_invalid","recall_unconfirmed",
+                           "send_unconfirmed","echo_mismatch","reply_unparsed"}) {
             if (data.value("detail","") == label) detail_ = label;
         }
         if (data.at("state") != "online") {
@@ -154,6 +156,12 @@ void Bridge::packet(const Json& j) {
             offline(true);
             close(*socket_);
             return;
+        }
+        if (access_ && data.contains("features")) {
+            for (auto cap : {"member.get","mention.send","reply.send","message.recall"}) {
+                if (data.at("features").value(cap,false)) capabilities_.insert(cap);
+                else capabilities_.erase(cap);
+            }
         }
         if (!online_) ++epoch_;
         state_ = "online";
@@ -222,19 +230,31 @@ Message incoming_message(const Json& data, const std::string& self, bool recall)
                 uin(peer.at("targetUin")), peer.value("nativePeerId","")};
     msg.native_id = data.at("nativeId").get<std::string>();
     check(!msg.native_id.empty() && msg.native_id.size() <= 256);
-    if (recall) return msg;
+    if (recall) {
+        if (data.contains("senderUin") && data["senderUin"].is_string()) {
+            try { msg.sender.uin = uin(data.at("senderUin")); }
+            catch (const std::invalid_argument&) {} // A bad optional identity must not retain a snapshot.
+        }
+        return msg;
+    }
     msg.sender = {uin(data.at("senderUin")), data.value("nickname",""), data.value("card",""), data.value("role","")};
     check(msg.peer.group() || msg.sender.uin == self || msg.sender.uin == msg.peer.uin);
     const auto& time = data.at("time");
     msg.time = number(time.is_string() ? time.get<std::string>() : time.dump());
+    msg.sequence = data.value("sequence","");
+    check(msg.sequence.size() <= 32);
     const auto& parts = data.at("segments");
     check(parts.is_array() && !parts.empty() && parts.size() <= 1024);
     for (const auto& s : parts) {
         const auto& kind = s.at("kind");
         if (kind == "text") msg.segments.push_back({Segment::Text, s.at("text").get<std::string>()});
         else if (kind == "mention" && msg.peer.group()) msg.segments.push_back({Segment::Mention, uin(s.at("uin"))});
-        else if (kind == "reply" && msg.segments.empty())
+        else if (kind == "reply" && msg.segments.empty()) {
             msg.segments.push_back({Segment::Reply, s.at("nativeId").get<std::string>()});
+            msg.reply_sequence = s.value("sequence","");
+            check(msg.reply_sequence.size() <= 32);
+            if (s.contains("time")) msg.reply_time = number(s.at("time").get<std::string>());
+        }
         else throw std::invalid_argument("unsupported segment");
     }
     return msg;

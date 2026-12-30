@@ -61,7 +61,7 @@ public:
     }
     Mapping mapping() {
         return {static_cast<MessageId>(integer()), {integer(1) ? Channel::Group : Channel::Private,
-                text(2), text(3)}, text(4), integer(5) != 0};
+                text(2), text(3)}, text(4), integer(5) != 0, integer(6) != 0};
     }
 };
 constexpr auto schema = R"sql(
@@ -102,18 +102,29 @@ Store::Store(const std::string& file, std::string account, Seconds now, int snap
     execute(db, "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
     execute(db, sqlite3_libversion_number() >= 3051003 ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
     Transaction tx(db);
+    int revision;
     {
         Statement version(db, "PRAGMA user_version");
-        require(version.row() && (version.integer() == 0 || version.integer() == 1));
-        if (version.integer() == 0) {
-            execute(db, schema);
-            Statement(db, "INSERT INTO account_state VALUES(1,?,1)").row(self_);
-        }
+        require(version.row() && version.integer() >= 0 && version.integer() <= 2);
+        revision = static_cast<int>(version.integer());
+    }
+    if (revision == 0) {
+        execute(db, schema);
+        Statement(db, "INSERT INTO account_state VALUES(1,?,1)").row(self_);
+    }
+    if (revision < 2) {
+        execute(db, "ALTER TABLE operation ADD COLUMN is_recall INTEGER NOT NULL DEFAULT 0;"
+                    "CREATE UNIQUE INDEX recall_once ON operation(short_id) "
+                    "WHERE is_recall=1 AND state<>'rejected'; PRAGMA user_version=2");
     }
     Statement identity(db, "SELECT account FROM account_state WHERE singleton=1");
     require(identity.row() && identity.text(0) == self_);
     execute(db, "CREATE INDEX IF NOT EXISTS private_incoming ON message_map(peer,id DESC) "
                 "WHERE kind=0 AND outgoing=0 AND recalled=0 AND native_peer<>''");
+    execute(db, "CREATE TABLE IF NOT EXISTS native_sequence("
+                "id INTEGER PRIMARY KEY REFERENCES message_map(id) ON DELETE CASCADE,"
+                "seq TEXT NOT NULL, sent INTEGER NOT NULL);"
+                "CREATE INDEX IF NOT EXISTS by_sequence ON native_sequence(seq,sent)");
     execute(db, "UPDATE operation SET state='rejected' WHERE state='prepared';"
                 "UPDATE operation SET state='unknown' WHERE state='dispatching'");
     Statement(db, "UPDATE message_map SET expires=min(expires,written+?)").row(map_ttl_);
@@ -135,15 +146,33 @@ void Store::purge(Seconds now) {
 }
 
 std::optional<Mapping> Store::locate(MessageId id, Seconds now) {
-    Statement q(db_.get(), "SELECT id,kind,peer,native_peer,native,recalled FROM message_map WHERE id=? AND expires>?");
+    Statement q(db_.get(), "SELECT id,kind,peer,native_peer,native,recalled,outgoing FROM message_map WHERE id=? AND expires>?");
     if (q.row(id, now)) return q.mapping();
     return {};
 }
 std::optional<Mapping> Store::locate(const Peer& p, const std::string& native, Seconds now) {
-    Statement q(db_.get(), "SELECT id,kind,peer,native_peer,native,recalled FROM message_map "
+    Statement q(db_.get(), "SELECT id,kind,peer,native_peer,native,recalled,outgoing FROM message_map "
                            "WHERE kind=? AND peer=? AND native=? AND expires>?");
     if (q.row(p.group(), p.uin, native, now)) return q.mapping();
     return {};
+}
+
+std::optional<Mapping> Store::quoted(const Message& msg, Seconds now) {
+    if (msg.segments.empty() || msg.segments.front().kind != Segment::Reply) return {};
+    const auto& native = msg.segments.front().value;
+    if (!native.empty()) {
+        if (auto m = locate(msg.peer,native,now)) return m;
+    }
+    // The quoted copy in records may have its own ID. Never use a sequence
+    // alone, or choose between several candidates with the same time.
+    if (msg.reply_sequence.empty() || msg.reply_time <= 0) return {};
+    Statement q(db_.get(), "SELECT m.id,kind,peer,native_peer,native,recalled,outgoing "
+                           "FROM native_sequence s JOIN message_map m ON m.id=s.id "
+                           "WHERE s.seq=? AND s.sent=? AND m.kind=? AND m.peer=? AND m.expires>? LIMIT 2");
+    if (!q.row(msg.reply_sequence,msg.reply_time,msg.peer.group(),msg.peer.uin,now)) return {};
+    auto found = q.mapping();
+    if (q.row()) return {};
+    return found;
 }
 
 Saved Store::insert(const Message& msg, Seconds now, bool recalled) {
@@ -161,6 +190,8 @@ Saved Store::insert(const Message& msg, Seconds now, bool recalled) {
     Statement(db, "INSERT INTO message_map VALUES(?,?,?,?,?,?,?,?,?)")
         .row(id, p.group(), p.uin, p.native, msg.native_id, msg.sender.uin == self_, recalled, now, now + map_ttl_);
     if (!recalled) Statement(db, "INSERT INTO snapshot VALUES(?,?,?)").row(id, snapshot(msg), now + snapshot_ttl_);
+    if (!recalled && !msg.sequence.empty())
+        Statement(db, "INSERT INTO native_sequence VALUES(?,?,?)").row(id,msg.sequence,msg.time);
     return {id, true};
 }
 
@@ -196,10 +227,16 @@ std::optional<Message> Store::get(MessageId id, Seconds now) {
     return msg;
 }
 
-bool Store::recall(const Peer& peer, const std::string& native, Seconds now) {
+bool Store::recall(const Peer& peer, const std::string& native, Seconds now, const std::string& op) {
     auto db = db_.get();
     Transaction tx(db);
     auto m = locate(peer, native, now);
+    if (!op.empty()) {
+        require(m && m->outgoing);
+        Statement(db, "UPDATE operation SET state='confirmed',updated=? WHERE id=? AND short_id=? "
+                      "AND is_recall=1 AND state IN ('dispatching','unknown')").row(now,op,m->id);
+        require(sqlite3_changes(db) == 1);
+    }
     if (!m) insert({peer, native, 0, {}, {}}, now, true);
     else if (!m->recalled) {
         Statement(db, "UPDATE message_map SET recalled=1 WHERE id=?").row(m->id);
@@ -209,8 +246,18 @@ bool Store::recall(const Peer& peer, const std::string& native, Seconds now) {
     return !m || !m->recalled;
 }
 
+bool Store::prepare_recall(const std::string& op, MessageId id, Seconds now) {
+    auto db = db_.get();
+    Statement(db, "INSERT INTO operation(id,kind,peer,state,short_id,updated,is_recall) "
+                  "SELECT ?,kind,peer,'prepared',id,?,1 FROM message_map WHERE id=? AND outgoing=1 "
+                  "AND recalled=0 AND expires>? ON CONFLICT(short_id) WHERE is_recall=1 AND state<>'rejected' "
+                  "DO NOTHING").row(op,now,id,now);
+    return sqlite3_changes(db) == 1;
+}
+
 void Store::prepare(const std::string& op, const Peer& peer, Seconds now) {
-    Statement(db_.get(), "INSERT INTO operation VALUES(?,?,?,'prepared',NULL,?)").row(op, peer.group(), peer.uin, now);
+    Statement(db_.get(), "INSERT INTO operation(id,kind,peer,state,updated) VALUES(?,?,?,'prepared',?)")
+        .row(op, peer.group(), peer.uin, now);
 }
 void Store::transition(const std::string& op, const char* state, Seconds now) {
     Statement(db_.get(), "UPDATE operation SET state=?1,updated=?2 WHERE id=?3 AND "
@@ -228,7 +275,7 @@ MessageId Store::confirm(const std::string& op, const Message& msg, Seconds now)
     Transaction tx(db);
     auto saved = insert(msg, now, false);
     Statement(db, "UPDATE operation SET state='confirmed',short_id=?,updated=? WHERE id=? AND kind=? "
-                  "AND peer=? AND state IN ('dispatching','unknown') AND EXISTS "
+                    "AND peer=? AND is_recall=0 AND state IN ('dispatching','unknown') AND EXISTS "
                   "(SELECT 1 FROM message_map WHERE id=? AND outgoing=1 AND recalled=0)")
         .row(saved.id, now, op, msg.peer.group(), msg.peer.uin, saved.id);
     require(sqlite3_changes(db) == 1);

@@ -84,15 +84,18 @@ class Messages {
       if (!peer || !this.allowed(peer)) continue
       const senderUin = decimal(msg.senderUin)
       const nativeId = decimal(msg.msgId)
+      if (nativeId && this.onRecall?.(msg,peer,nativeId)) continue
       const time = Number(msg.msgTime)
       if (!senderUin || !nativeId || !Number.isSafeInteger(time) ||
           time < this.since || time > Date.now()/1000 + 30) continue
       if (senderUin === this.binding.account) {
         const p = this.pending.get(peerKey(peer))
         if (!p?.unique || peer.kind !== p.peer.kind || peer.nativePeerId !== p.peer.nativePeerId ||
-            textOf(msg) !== p.text || time < p.since || msg.sendStatus !== 2 ||
-            (decimal(msg.msgUniqueId) !== p.unique && nativeId !== p.unique) || nativeId === p.sourceId) continue
+            time < p.since || msg.sendStatus !== 2 ||
+            (decimal(msg.msgUniqueId) !== p.unique && nativeId !== p.unique) || nativeId === p.sourceId ||
+            (p.matches ? !p.matches(msg) : textOf(msg) !== p.text)) continue
         p.echo = nativeId
+        p.sequence = decimal(msg.msgSeq)
         p.time = time
         this.confirm(p)
       } else if (incoming) {
@@ -123,7 +126,7 @@ class Messages {
   confirm(p) {
     if (p.accepted && p.echo) p.finish({ outcome: 'confirmed', data: {
       nativeId: p.echo, selfEcho: true, nativePeerId: p.peer.nativePeerId,
-      peer: p.peer, senderUin: p.account, time: p.time
+      peer: p.peer, senderUin: p.account, time: p.time, ...(p.sequence ? {sequence:p.sequence} : {})
     } })
   }
 
@@ -144,7 +147,7 @@ class Messages {
     return this.dispatch(src.peer, account, text, end, sourceId)
   }
 
-  async dispatch(peer, account, text, end, sourceId) {
+  async dispatch(peer, account, text, end, sourceId, structured) {
     const key = peerKey(peer)
     const binding = this.binding
     if (!binding || binding.account !== account || account !== this.identity() || !this.allowed(peer) ||
@@ -152,7 +155,7 @@ class Messages {
         end <= Date.now()) return { outcome: 'rejected' }
     const chatType = peer.kind === 'private' ? 1 : 2
     const contact = { chatType, peerUid: peer.nativePeerId, guildId: '' }
-    const elements = [{ elementType: 1, elementId: '', textElement: {
+    const elements = structured?.elements ?? [{ elementType: 1, elementId: '', textElement: {
       content: text, atType: 0, atUid: '', atNtUid: '', atTinyId: '', atChannelId: ''
     }}]
     return new Promise(resolve => {
@@ -161,7 +164,7 @@ class Messages {
         if (this.pending.get(key) === p) this.pending.delete(key)
         resolve(result)
       }
-      const p = { account, peer, text, sourceId, finish, since: Math.floor(Date.now()/1000) }
+      const p = { account, peer, text, sourceId, matches:structured?.matches, finish, since: Math.floor(Date.now()/1000) }
       const abort = () => finish({ outcome: p.unique ? 'unknown' : 'rejected' })
       const timer = setTimeout(abort, end - Date.now())
       this.pending.set(key, p)

@@ -120,7 +120,8 @@ async function status() {
         const Adapter = clientMode ? ClientMessages : Messages
         const next = new Adapter(service, () => isLogin(globalThis.loginWin) || !mainWindow() ||
           currentUin !== uin ? '' : decimal(globalThis.authData?.uin),
-          scope ? () => globalThis.authData?.uid : undefined)
+          scope ? () => globalThis.authData?.uid : undefined,
+          clientMode ? getSession()?.getGroupService?.() : undefined)
         if (scope) {
           if (!next.canSend) return { state: 'unavailable', detail: 'send_missing' }
           if (next.subscribe(scope, report).outcome !== 'confirmed')
@@ -132,7 +133,8 @@ async function status() {
   }
   if (scope && !messages) return { state: 'unavailable', detail }
   return { state: 'online', uin, receive: !!messages, send: !!messages?.canSend,
-           detail: messages ? messages.detail || 'main_window' : detail }
+           features:messages?.features,
+           detail: messages ? messages.detail || messages.members?.detail || 'main_window' : detail }
 }
 
 async function request(packet, event) {
@@ -150,6 +152,8 @@ async function request(packet, event) {
   }
   const live = await status()
   if (scope) {
+    if (clientMode && messages && live.state === 'online' && live.uin === scope.account)
+      return messages.request(packet)
     if (messages && live.state === 'online' && live.uin === scope.account &&
         packet.name === 'message.send' && Number.isSafeInteger(packet.timeoutMs))
       return messages.send({ ...packet.data, account: scope.account }, packet.timeoutMs)

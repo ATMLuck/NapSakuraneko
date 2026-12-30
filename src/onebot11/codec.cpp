@@ -118,8 +118,8 @@ Command command(const Json& j, const std::string& self) {
     if (name == "get_login_info") cmd.action = Action::Login;
     else if (name == "get_version_info") cmd.action = Action::Version;
     else if (name == "get_status") cmd.action = Action::Status;
-    else if (name == "get_msg") {
-        cmd.action = Action::Get;
+    else if (name == "get_msg" || name == "delete_msg") {
+        cmd.action = name == "get_msg" ? Action::Get : Action::Recall;
         cmd.id = short_id(p.at("message_id"));
     } else if (name == "get_group_member_info" || name == "get_stranger_info") {
         cmd.action = name == "get_group_member_info" ? Action::Member : Action::Stranger;
@@ -217,6 +217,18 @@ std::string response(const Request& req, Error error, Json data) {
 }
 
 Json status(Status state) { return {{"online", state.online}, {"good", state.good}}; }
+
+Json recalled(const std::string& self, Seconds time, const Peer& peer, MessageId id,
+              const std::string& sender, const std::string& actor) {
+    Json notice{{"time",time},{"self_id",number(self)},{"post_type","notice"},
+                {"notice_type",peer.group() ? "group_recall" : "friend_recall"},
+                {"user_id",number(peer.group() ? sender : peer.uin)},{"message_id",id}};
+    if (peer.group()) {
+        notice["group_id"] = number(peer.uin);
+        notice["operator_id"] = number(actor);
+    }
+    return notice;
+}
 
 Json connect(const std::string& self, Seconds time) {
     return {{"self_id", number(self)}, {"time", time}, {"post_type", "meta_event"},

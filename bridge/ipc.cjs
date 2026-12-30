@@ -50,7 +50,7 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
     ++working
     let answer
     try { answer = await adapter.request(packet, event) }
-    catch { answer = { outcome: packet.name === 'message.send' ? 'unknown' : 'rejected' } }
+    catch { answer = { outcome: ['message.send','message.recall'].includes(packet.name) ? 'unknown' : 'rejected' } }
     --working
     write({ kind: 'result', id: packet.id, data: {}, ...answer })
   }
@@ -76,7 +76,7 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
   client.on('connect', () => write({
     kind: 'hello', clientBuild: build, bridgeBuild: adapter.client ? 'stage-d' : adapter.trial ? 'stage-c' : 'stage-a',
     capabilities: ['session.status', 'session.qr', 'session.continue', 'message.receive', 'message.send',
-      ...(adapter.client ? ['mention.receive'] : [])]
+      ...(adapter.client ? ['mention.receive','reply.receive','message.recalled'] : [])]
   }))
   client.on('data', chunk => { try { read(chunk) } catch { client.destroy() } })
   client.on('error', () => client.destroy())

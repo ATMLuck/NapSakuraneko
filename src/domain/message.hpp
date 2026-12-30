@@ -42,17 +42,20 @@ struct Message {
     Seconds time{};
     Sender sender;
     std::vector<Segment> segments;
+    std::string sequence{}, reply_sequence{};
+    Seconds reply_time{};
 };
 struct Mapping {
     MessageId id{};
     Peer peer;
     std::string native_id;
     bool recalled{};
+    bool outgoing{};
 };
 struct Status {
     bool online{}, good{};
 };
-enum class Action { Login, Version, Status, Send, Get, Member, Stranger };
+enum class Action { Login, Version, Status, Send, Get, Member, Stranger, Recall };
 struct Command {
     Action action{};
     Peer peer;

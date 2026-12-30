@@ -17,6 +17,8 @@ std::vector<Segment> segments(const Json& message, bool literal = false);
 std::string raw(const std::vector<Segment>& parts);
 std::string response(const Request& request, Error error, Json data = nullptr);
 Json status(Status state);
+Json recalled(const std::string& self, Seconds time, const Peer& peer, MessageId id,
+              const std::string& sender, const std::string& actor);
 Json connect(const std::string& self, Seconds time);
 Json heartbeat(const std::string& self, Seconds time, int interval, Status state);
 Json message(const std::string& self, MessageId id, const Message& msg, bool query = false);

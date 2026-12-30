@@ -22,7 +22,7 @@ async function run() {
     }
     const result=await app.cli('doctor')
     assert.deepEqual(result.messages,{reported:3,duplicates:3,confirmed:3,unknown:0,rejected:0})
-    assert.equal(result.memberFailures,1)
+    assert.equal(result.memberFailures,0)
     assert.equal(app.sent.length,3)
     console.log('PASS: AstrBot, consecutive direct replies, group mention, duplicate suppression')
   } finally { await app.close() }

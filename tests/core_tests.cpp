@@ -63,6 +63,26 @@ TEST(Codec, RejectInvalidAndAmbiguousActions) {
     EXPECT_EQ(ob::decode(std::string(50,'[') + std::string(50,']'),self).error, Error::Invalid);
 }
 
+TEST(Codec, RecallAndNotice) {
+    auto req = ob::decode(R"({"action":"delete_msg","params":{"message_id":"43"},"echo":false})",self);
+    EXPECT_EQ(req.error,Error::Ok);
+    EXPECT_EQ(req.command.action,Action::Recall);
+    EXPECT_EQ(req.command.id,43);
+    EXPECT_EQ(req.echo,"false");
+    for (auto bad : {"0","null","-1","2147483648","true","3.5"}) {
+        auto s = std::string(R"({"action":"delete_msg","params":{"message_id":)") + bad + "}}";
+        EXPECT_EQ(ob::decode(s,self).error,Error::Invalid);
+    }
+    auto notice = ob::recalled(self,start,group,43,"20001",self);
+    EXPECT_EQ(notice["notice_type"],"group_recall");
+    EXPECT_EQ(notice["user_id"],20001);
+    EXPECT_EQ(notice["operator_id"],10001);
+    EXPECT_EQ(notice["message_id"],43);
+    auto direct = ob::recalled(self,start,{Channel::Private,"20001","uid"},43,"20001","20001");
+    EXPECT_EQ(direct["notice_type"],"friend_recall");
+    EXPECT_FALSE(direct.contains("group_id"));
+}
+
 TEST(Codec, TextCqAndObjectRoundTrip) {
     std::vector<Segment> parts{{Segment::Reply,"2147483647"},{Segment::Mention,"123"},
                                {Segment::Text," \n& [CQ:at,qq=all] &amp; 樱🌸"}};
@@ -182,6 +202,65 @@ TEST_F(State, RecallBeforeOrAfterMessage) {
     EXPECT_EQ(sql("SELECT count(*) FROM snapshot"),"0");
 }
 
+TEST_F(State, NativeQuoteSequenceAndTime) {
+    auto msg = sample("100");
+    msg.sequence = "42";
+    auto copy = sample("101");
+    copy.segments = {{Segment::Reply,"900"},{Segment::Text,"test"}};
+    copy.reply_sequence = msg.sequence;
+    copy.reply_time = msg.time;
+    {
+        Store db(path,self,start);
+        db.receive(msg,start);
+    }
+    Store db(path,self,start);
+    ASSERT_EQ(db.quoted(copy,start)->id,1);
+    ++copy.reply_time;
+    EXPECT_FALSE(db.quoted(copy,start));
+    --copy.reply_time;
+    copy.peer.uin = "30002";
+    EXPECT_FALSE(db.quoted(copy,start));
+    copy.peer = group;
+    msg.native_id = "102";
+    db.receive(msg,start);
+    EXPECT_FALSE(db.quoted(copy,start));
+    copy.segments.front().value = "100";
+    EXPECT_EQ(db.quoted(copy,start)->id,1);
+    db.recall(group,"100",start);
+    EXPECT_TRUE(db.quoted(copy,start)->recalled);
+}
+
+TEST_F(State, RecallUpgradeAndRecovery) {
+    auto outgoing = sample("77");
+    outgoing.sender.uin = self;
+    {
+        Store db(path,self,start);
+        ASSERT_EQ(db.receive(sample(),start).id,1);
+        ASSERT_EQ(db.receive(outgoing,start).id,2);
+    }
+    sql("DROP INDEX recall_once; ALTER TABLE operation DROP COLUMN is_recall; PRAGMA user_version=1");
+    {
+        Store db(path,self,start);
+        ASSERT_TRUE(db.get(2,start));
+        EXPECT_FALSE(db.prepare_recall("other",1,start));
+        ASSERT_TRUE(db.prepare_recall("a",2,start));
+        EXPECT_FALSE(db.prepare_recall("duplicate",2,start));
+        db.finish("a",false,start);
+        ASSERT_TRUE(db.prepare_recall("b",2,start));
+        db.dispatch("b",start);
+    }
+    {
+        Store db(path,self,start);
+        EXPECT_FALSE(db.prepare_recall("retry",2,start));
+        EXPECT_TRUE(db.recall(group,"77",start));
+        EXPECT_FALSE(db.recall(group,"77",start,"b"));
+        EXPECT_FALSE(db.get(2,start));
+        EXPECT_TRUE(db.get(1,start));
+    }
+    EXPECT_EQ(sql("SELECT state FROM operation WHERE id='b'"),"confirmed");
+    EXPECT_EQ(sql("PRAGMA user_version"),"2");
+}
+
 TEST_F(State, RollbackAndSelfEchoMerge) {
     Store db(path,self,start);
     auto m = sample();
@@ -225,7 +304,7 @@ TEST_F(State, ExhaustionAndFutureSchemaFailClosed) {
         EXPECT_THROW(db.receive(sample("overflow"),start),std::runtime_error);
         EXPECT_EQ(sql("SELECT count(*) FROM message_map"),"1");
     }
-    sql("PRAGMA user_version=2");
+    sql("PRAGMA user_version=3");
     EXPECT_THROW(Store(path,self,start),std::runtime_error);
 }
 

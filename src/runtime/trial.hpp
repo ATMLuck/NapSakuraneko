@@ -71,4 +71,58 @@ struct TextCheck {
         return (text == "NS-D p1" && p1.take(gen,epoch)) || (text == "NS-D p2" && p2.take(gen,epoch));
     }
 };
+
+// Each command grants one distinct effect, even if the application duplicates
+// a request. Only the exact outgoing message produced for /nsx recall is eligible.
+struct FeatureCheck {
+    TrialRoute mention, direct, group, removable;
+    MessageId direct_id{}, group_id{}, recall_id{};
+    bool deleted{};
+    void observe(const Message& msg, MessageId id, const Config& cfg, std::uint64_t gen, std::uint64_t epoch) {
+        if (!cfg.access->users.contains(msg.sender.uin)) return;
+        const auto& parts = msg.segments;
+        if (!msg.peer.group()) {
+            if (!direct.used && parts.size() == 1 && parts[0] == Segment{Segment::Text,"/nsx quote"}) {
+                direct_id = id;
+                direct.grant(msg,gen,epoch);
+            }
+            return;
+        }
+        if (parts.size() != 2 || parts[0] != Segment{Segment::Mention,cfg.self} ||
+            parts[1].kind != Segment::Text) return;
+        std::string_view text = parts[1].value;
+        while (text.starts_with(' ') || text.starts_with('\t') || text.starts_with("\xC2\xA0"))
+            text.remove_prefix(text.starts_with("\xC2\xA0") ? 2 : 1);
+        if (text == "/nsx at") mention.grant(msg,gen,epoch);
+        if (text == "/nsx quote" && !group.used) {
+            group_id = id;
+            group.grant(msg,gen,epoch);
+        }
+        if (text == "/nsx recall") removable.grant(msg,gen,epoch);
+    }
+    static bool is_target(const Command& cmd) {
+        return cmd.peer.group() && cmd.segments.size() == 1 &&
+               cmd.segments.front() == Segment{Segment::Text,"NS-D RECALL"};
+    }
+    bool consume(const Command& cmd, const Config& cfg, std::uint64_t gen, std::uint64_t epoch) {
+        if (cfg.access->mention_only && (cmd.segments.empty() || cmd.segments.front().kind != Segment::Mention))
+            return false;
+        if (is_target(cmd)) return removable.take(gen,epoch);
+        if (cmd.segments.size() != 2) return false;
+        const auto& first = cmd.segments[0];
+        const auto& last = cmd.segments[1];
+        if (first.kind == Segment::Mention)
+            return cmd.peer.group() && cfg.access->users.contains(first.value) &&
+                   last == Segment{Segment::Text," NS-D AT"} && mention.take(gen,epoch);
+        return first == Segment{Segment::Reply,std::to_string(cmd.peer.group() ? group_id : direct_id)} &&
+               last == Segment{Segment::Text,"NS-D QUOTE"} &&
+               (cmd.peer.group() ? group : direct).take(gen,epoch);
+    }
+    bool remove(MessageId id, std::uint64_t gen, std::uint64_t epoch) {
+        if (!id || id != recall_id || deleted || gen != removable.connection ||
+            epoch != removable.client || TrialRoute::Clock::now() >= removable.until) return false;
+        deleted = true;
+        return true;
+    }
+};
 } // namespace ns

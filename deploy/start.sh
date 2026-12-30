@@ -3,7 +3,13 @@ set -eu
 umask 077
 program=qq-probe
 args=(serve)
-if [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-}" != interactive ]]; then
+if [[ "${NS_VALIDATION_ONLY:-}" == 1 ]]; then
+  case "${NS_CLIENT_SETUP:-}" in
+    interactive|features|mention) ;;
+    *) exit 1 ;;
+  esac
+fi
+if [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-file}" == file ]]; then
   program=napsakuraneko
   args+=(--config /etc/napsakuraneko/config.json)
 elif [[ "${NS_QQ_TRIAL:-}" == 1 || "${NS_QQ_CLIENT:-}" == 1 ]]; then

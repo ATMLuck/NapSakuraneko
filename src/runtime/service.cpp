@@ -29,6 +29,7 @@ bool valid_route(const Peer& peer) {
            peer.native.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==
                std::string::npos;
 }
+bool effect(Action action) { return action == Action::Send || action == Action::Recall; }
 } // namespace
 
 Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epoch()).count(); }
@@ -87,7 +88,9 @@ awaitable<Json> Service::manage(std::string cmd) {
         out["mode"] = cfg_.access ? "client" : cfg_.trial ? "trial" : "core";
         if (cfg_.access) {
             const auto& rule = *cfg_.access;
-            out["access"] = {{"validation",rule.validation},{"allowAllPrivate",rule.all_private},{"allowAllGroups",rule.all_groups},
+            out["access"] = {{"validation",rule.validation},{"features",rule.features},
+                             {"mentionOnly",rule.mention_only},
+                             {"allowAllPrivate",rule.all_private},{"allowAllGroups",rule.all_groups},
                              {"privateCount",rule.users.size()},{"groupCount",rule.groups.size()}};
             out["messages"] = {{"reported",reported_},{"duplicates",duplicates_},{"confirmed",confirmed_},
                                {"unknown",unknown_},{"rejected",rejected_}};
@@ -97,6 +100,11 @@ awaitable<Json> Service::manage(std::string cmd) {
             out["storageHealthy"] = healthy_;
             out["capabilities"] = bridge_.capabilities();
             out["work"] = {{"items",items_},{"bytes",bytes_},{"droppedEvents",ws_.dropped()}};
+            out["recalls"] = {{"confirmed",recalls_},{"failed",failed_recalls_},
+                               {"unknown",uncertain_recalls_},{"notices",notices_}};
+            out["incomingReplies"] = quotes_;
+            out["unresolvedReplies"] = unresolved_;
+            out["snapshotHits"] = queries_;
         }
         co_return out;
     }
@@ -150,9 +158,16 @@ void Service::incoming(const Json& data, bool recall) {
     if (!permitted(msg.peer)) return;
     if (cfg_.access && !recall && (msg.sender.uin == cfg_.self || !valid_route(msg.peer))) return;
     if (cfg_.trial && !recall && !route(msg.peer).accepts(cfg_, msg, now())) return;
+    std::string actor;
+    if (recall && data.contains("operatorUin") && data["operatorUin"].is_string()) {
+        try {
+            number(data["operatorUin"].get_ref<const std::string&>());
+            actor = data["operatorUin"];
+        } catch (const std::invalid_argument&) {} // Still invalidate the snapshot.
+    }
     ++items_;
     bytes_ += size;
-    io::co_spawn(io_, ingest(std::move(msg), recall, ws_.generation(), bridge_.epoch()),
+    io::co_spawn(io_, ingest(std::move(msg), recall, ws_.generation(), bridge_.epoch(), std::move(actor)),
         [this, size](std::exception_ptr e) {
             --items_;
             bytes_ -= size;
@@ -160,15 +175,26 @@ void Service::incoming(const Json& data, bool recall) {
         });
 }
 
-awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch) {
-    auto saved = co_await database(db_, [&]() -> Saved {
-        if (recall) {
-            store_.recall(msg.peer, msg.native_id, now());
-            return {};
+awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch, std::string actor) {
+    if (recall) {
+        const auto id = co_await database(db_, [&]() -> MessageId {
+            auto old = store_.locate(msg.peer,msg.native_id,now());
+            if (old && old->outgoing) msg.sender.uin = cfg_.self;
+            else if (old && msg.sender.uin.empty()) {
+                if (auto prior = store_.get(old->id,now())) msg.sender.uin = prior->sender.uin;
+            }
+            const bool changed = store_.recall(msg.peer,msg.native_id,now());
+            return changed && old ? old->id : 0;
+        });
+        if (id && epoch == bridge_.epoch() && !actor.empty() && !msg.sender.uin.empty()) {
+            if (ws_.event(gen, ob::recalled(cfg_.self,now(),msg.peer,id,msg.sender.uin,actor).dump())) ++notices_;
         }
+        co_return;
+    }
+    auto saved = co_await database(db_, [&]() -> Saved {
         auto& first = msg.segments.front();
         if (first.kind == Segment::Reply) {
-            auto target = store_.locate(msg.peer, first.value, now());
+            auto target = store_.quoted(msg,now());
             if (!target || target->recalled) return {};
             first.value = std::to_string(target->id);
         }
@@ -176,14 +202,18 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
     });
     if (!saved.inserted) {
         if (saved.id) ++duplicates_;
+        else if (msg.segments.front().kind == Segment::Reply) ++unresolved_;
         co_return;
     }
     if (msg.sender.uin == cfg_.self || epoch != bridge_.epoch()) co_return;
     const bool queued = ws_.event(gen, ob::message(cfg_.self, saved.id, msg).dump());
     if (queued) ++reported_;
+    if (queued && msg.segments.front().kind == Segment::Reply) ++quotes_;
     if (queued && cfg_.trial) route(msg.peer).grant(msg, gen, epoch);
-    if (queued && cfg_.access && cfg_.access->validation)
-        check_.observe(msg, cfg_.self,gen,epoch);
+    if (queued && cfg_.access && cfg_.access->validation) {
+        if (cfg_.access->features) feature_.observe(msg,saved.id,cfg_,gen,epoch);
+        else check_.observe(msg,cfg_.self,gen,epoch);
+    }
 }
 
 void Service::input(std::string frame) {
@@ -198,8 +228,14 @@ void Service::input(std::string frame) {
         return;
     }
     const bool sending = req.command.action == Action::Send;
-    if (sending && (!permitted(req.command.peer) || (cfg_.access && cfg_.access->validation &&
-        (!bridge_.online() || !check_.consume(req.command,gen,bridge_.epoch()))))) {
+    const auto allowed = [&] {
+        if (!permitted(req.command.peer)) return false;
+        if (!cfg_.access || !cfg_.access->validation) return true;
+        if (!bridge_.online()) return false;
+        return cfg_.access->features ? feature_.consume(req.command,cfg_,gen,bridge_.epoch()) :
+                                       check_.consume(req.command,gen,bridge_.epoch());
+    };
+    if (sending && !allowed()) {
         ++rejected_;
         ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
         return;
@@ -211,11 +247,12 @@ void Service::input(std::string frame) {
     }
     ++items_;
     bytes_ += size;
-    auto end = start + milliseconds(sending ? cfg_.limits.send_ms : cfg_.limits.query_ms);
+    const bool mutating = effect(req.command.action);
+    auto end = start + milliseconds(mutating ? cfg_.limits.send_ms : cfg_.limits.query_ms);
     auto job = std::make_shared<Job>(Job{std::move(req), gen, bridge_.epoch(), size, reservation,
                                           io::steady_timer(io_, end)});
-    job->timer.async_wait([this, job, sending](auto ec) {
-        if (!ec) complete(*job, sending && job->delivered ? Error::Uncertain : Error::Busy);
+    job->timer.async_wait([this, job, mutating](auto ec) {
+        if (!ec) complete(*job, mutating && job->delivered ? Error::Uncertain : Error::Busy);
     });
     if (sending) {
         auto& peer = job->request.command.peer;
@@ -231,7 +268,7 @@ void Service::launch(Task job) {
         const auto& cmd = job->request.command;
         if (e) {
             failure();
-            result = failed(cmd.action == Action::Send && job->delivered ? Error::Uncertain : Error::Unavailable);
+            result = failed(effect(cmd.action) && job->delivered ? Error::Uncertain : Error::Unavailable);
         }
         complete(*job, result.error, std::move(result.data));
         --items_;
@@ -250,6 +287,12 @@ void Service::complete(Job& job, Error error, Json data) {
     job.done = true;
     job.timer.cancel();
     const auto& cmd = job.request.command;
+    if (cmd.action == Action::Recall) {
+        if (error == Error::Ok) ++recalls_;
+        else if (error == Error::Uncertain) ++uncertain_recalls_;
+        else ++failed_recalls_;
+    }
+    if (cmd.action == Action::Get && error == Error::Ok) ++queries_;
     if (cmd.action == Action::Member) {
         ++members_;
         if (error != Error::Ok) ++member_failures_;
@@ -276,8 +319,11 @@ awaitable<Result> Service::execute(Job& job) {
     const auto& cmd = job.request.command;
     if (job.done || job.gen != ws_.generation()) co_return failed(Error::Busy);
     if (cmd.action == Action::Status) co_return ok(ob::status(state()));
-    if (cmd.action == Action::Version)
-        co_return ok({{"app_name","NapSakuraneko"},{"app_version",NS_VERSION},{"protocol_version","v11"}});
+    if (cmd.action == Action::Version) {
+        Json version{{"app_name","NapSakuraneko"},{"app_version",NS_VERSION},{"protocol_version","v11"}};
+        if (cfg_.access && cfg_.access->features) version["ns_feature_test"] = true;
+        co_return ok(std::move(version));
+    }
     if (cmd.action == Action::Login && active(job) && bridge_.supports("session.info")) {
         const std::string id = nonce(), capability = "session.info";
         const auto data = Json::object();
@@ -302,12 +348,15 @@ awaitable<Result> Service::execute(Job& job) {
     }
     if (!active(job)) co_return failed(Error::Unavailable);
     if (cmd.action == Action::Send) co_return co_await send(job);
+    if (cmd.action == Action::Recall) co_return co_await recall(job);
     co_return co_await profile(job);
 }
 
 awaitable<Result> Service::profile(Job& job) {
     const auto& cmd = job.request.command;
     const bool member = cmd.action == Action::Member;
+    if (cfg_.access && cfg_.access->validation && cmd.user != cfg_.self &&
+        !cfg_.access->users.contains(cmd.user)) co_return failed(Error::Unsupported);
     if (cfg_.access && (member ? !permitted(cmd.peer) :
             cmd.user != cfg_.self && !cfg_.access->allows(false, cmd.user))) co_return failed(Error::Unsupported);
     const std::string capability = member ? "member.get" : "user.get";
@@ -341,8 +390,10 @@ awaitable<Result> Service::send(Job& job) {
     if (!bridge_.supports("message.send")) co_return failed(Error::Unsupported);
     Peer destination = cmd.peer;
     if (cfg_.access) {
-        if (std::any_of(cmd.segments.begin(), cmd.segments.end(), [](const auto& part) {
-                return part.kind != Segment::Text || part.value.find('\0') != std::string::npos;
+        if (std::any_of(cmd.segments.begin(), cmd.segments.end(), [this](const auto& part) {
+                return (part.kind == Segment::Mention && !bridge_.supports("mention.send")) ||
+                       (part.kind == Segment::Reply && !bridge_.supports("reply.send")) ||
+                       part.value.find('\0') != std::string::npos;
             })) co_return failed(Error::Unsupported);
         if (cmd.peer.group()) destination.native = cmd.peer.uin;
         else {
@@ -386,6 +437,8 @@ awaitable<Result> Service::send(Job& job) {
             msg.sender.card = ack.value("card","");
             msg.sender.role = ack.value("role","");
             msg.peer.native = ack.value("nativePeerId","");
+            msg.sequence = ack.value("sequence","");
+            if (msg.sequence.size() > 32) result.error = Error::Uncertain;
             if (ack.contains("time")) {
                 const auto& t = ack.at("time");
                 msg.time = number(t.is_string() ? t.get<std::string>() : t.dump());
@@ -397,6 +450,40 @@ awaitable<Result> Service::send(Job& job) {
         co_return failed(result.error);
     }
     auto id = co_await database(db_, [&] { return store_.confirm(op, msg, now()); });
+    if (cfg_.access && cfg_.access->features && FeatureCheck::is_target(cmd) && active(job))
+        feature_.recall_id = id;
     co_return ok({{"message_id",id}});
+}
+
+awaitable<Result> Service::recall(Job& job) {
+    const auto id = job.request.command.id;
+    if (cfg_.trial || !bridge_.supports("message.recall")) co_return failed(Error::Unsupported);
+    auto m = co_await database(db_, [&] { return store_.locate(id,now()); });
+    if (!m || m->recalled || !permitted(m->peer)) co_return failed(Error::Missing);
+    if (!m->outgoing || (cfg_.access && !valid_route(m->peer))) co_return failed(Error::Unsupported);
+    if (!active(job)) co_return failed(Error::Unavailable);
+    if (cfg_.access && cfg_.access->validation &&
+        (!cfg_.access->features || cfg_.access->mention_only ||
+         !feature_.remove(id,job.gen,job.client))) co_return failed(Error::Unsupported);
+
+    const auto op = nonce();
+    if (!(co_await database(db_, [&] { return store_.prepare_recall(op,id,now()); })))
+        co_return failed(Error::Busy);
+    if (active(job)) co_await database(db_, [&] { store_.dispatch(op,now()); });
+    const std::string name = "message.recall";
+    Json data{{"nativeId",m->native_id},{"peer",{{"kind",m->peer.group() ? "group" : "private"},
+              {"targetUin",m->peer.uin},{"nativePeerId",m->peer.native}}}};
+    auto r = co_await bridge_.call(op,name,data,job.timer.expiry(),[&]{ return active(job); },job.delivered);
+    if (r.error == Error::Ok && (r.data.find("nativeId") == r.data.end() ||
+        r.data["nativeId"] != m->native_id || r.data["peer"] != data["peer"] ||
+        r.data["operatorUin"] != cfg_.self || r.data["observed"] != true)) r.error = Error::Uncertain;
+    if (r.error != Error::Ok) {
+        co_await database(db_, [&] { store_.finish(op,r.error == Error::Uncertain,now()); });
+        co_return failed(r.error);
+    }
+    bool first = co_await database(db_, [&] { return store_.recall(m->peer,m->native_id,now(),op); });
+    if (first && job.client == bridge_.epoch() &&
+        ws_.event(job.gen,ob::recalled(cfg_.self,now(),m->peer,id,cfg_.self,cfg_.self).dump())) ++notices_;
+    co_return ok(nullptr);
 }
 } // namespace ns

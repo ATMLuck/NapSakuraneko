@@ -12,7 +12,7 @@ function Read-TrialNumber([string]$prompt) {
 }
 try {
     if ($StageD) {
-        Write-Host 'Both chats can reach AstrBot and SQLite. Only NS-D p1, p2 and g1 replies are enabled.'
+        Write-Host 'Both chats can reach AstrBot and SQLite. Use only the selected test commands.'
     } else {
         Write-Host 'Only /nsc in private or @this account /nsc in the group receives NS-C OK, once each.'
     }

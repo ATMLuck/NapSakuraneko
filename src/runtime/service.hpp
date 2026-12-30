@@ -39,6 +39,8 @@ private:
     std::map<Key, std::deque<Task>> sends_;
     TrialRoute direct_, group_;
     TextCheck check_;
+    FeatureCheck feature_;
+    std::size_t notices_{}, recalls_{}, failed_recalls_{}, uncertain_recalls_{}, quotes_{}, unresolved_{}, queries_{};
     TrialRoute& route(const Peer& peer) { return peer.group() ? group_ : direct_; }
     std::size_t members_{}, member_failures_{};
     std::size_t reported_{}, duplicates_{}, confirmed_{}, unknown_{}, rejected_{};
@@ -50,12 +52,14 @@ private:
     void failure();
     void input(std::string frame);
     void incoming(const Json& data, bool recall);
-    boost::asio::awaitable<void> ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch);
+    boost::asio::awaitable<void> ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch,
+                                       std::string actor);
     void launch(Task job);
     void complete(Job& job, Error error, Json data = nullptr);
     bool active(const Job& job) const;
     boost::asio::awaitable<Result> execute(Job& job);
     boost::asio::awaitable<Result> profile(Job& job);
     boost::asio::awaitable<Result> send(Job& job);
+    boost::asio::awaitable<Result> recall(Job& job);
 };
 } // namespace ns

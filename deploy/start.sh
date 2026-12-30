@@ -1,7 +1,17 @@
 #!/bin/bash
 set -eu
 umask 077
-qq-probe serve &
+program=qq-probe
+args=(serve)
+if [[ "${NS_QQ_TRIAL:-}" == 1 ]]; then
+  program=napsakuraneko
+  config=/run/napsakuraneko/config.json
+  # The operator supplies fresh targets into tmpfs on each start.
+  trap 'exit 0' TERM INT
+  until [[ -s "$config" ]]; do sleep 0.25; done
+  args+=(--config "$config")
+fi
+"$program" "${args[@]}" &
 core=$!
 desktop=
 cleanup() {
@@ -19,10 +29,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 for i in {1..50}; do
-  if qq-probe status >/dev/null 2>&1; then break; fi
+  if "$program" status >/dev/null 2>&1; then break; fi
   sleep 0.1
 done
-qq-probe status >/dev/null
+"$program" status >/dev/null
 setsid dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
   /opt/QQ/qq --disable-gpu >/dev/null 2>&1 &
 desktop=$!

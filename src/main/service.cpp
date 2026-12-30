@@ -1,4 +1,5 @@
 #include "runtime/service.hpp"
+#include "runtime/admin.hpp"
 #include <boost/asio/signal_set.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -24,9 +25,23 @@ struct DirectoryLock {
 int main(int argc, char** argv) {
     try {
         ::umask(0077);
+        const auto* dir = std::getenv("NS_RUN_DIR");
+        std::filesystem::path root = dir ? dir : "/run/napsakuraneko";
+        auto validate = [&] {
+            struct stat info{};
+            if (!root.is_absolute() || lstat(root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) ||
+                info.st_uid != geteuid() || (info.st_mode & 0077) != 0) throw std::runtime_error("runtime directory");
+        };
+        if (argc == 2) {
+            const std::string cmd = argv[1];
+            if (cmd == "status" || cmd == "continue-login" || cmd == "login") {
+                validate();
+                return ns::local::request_admin(root, {{"cmd",cmd}}, cmd);
+            }
+        }
         if (argc != 4 || std::string_view(argv[2]) != "--config" ||
             (std::string_view(argv[1]) != "serve" && std::string_view(argv[1]) != "check-config")) {
-            std::cerr << "napsakuraneko serve|check-config --config <path>\n";
+            std::cerr << "napsakuraneko serve|check-config --config <path> | status | login | continue-login\n";
             return 2;
         }
         const auto cfg = ns::load_config(argv[3]);
@@ -34,25 +49,25 @@ int main(int argc, char** argv) {
             std::cout << "Configuration valid\n";
             return 0;
         }
-        const auto* dir = std::getenv("NS_RUN_DIR");
-        std::filesystem::path root = dir ? dir : "/run/napsakuraneko";
-        struct stat info{};
-        if (!root.is_absolute() || lstat(root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) ||
-            info.st_uid != geteuid() || (info.st_mode & 0077) != 0) throw std::runtime_error("runtime directory");
+        validate();
         DirectoryLock lock(root);
         const auto state = std::filesystem::path(cfg.database).parent_path();
         std::optional<DirectoryLock> state_lock;
         if (!std::filesystem::equivalent(state, root)) state_lock.emplace(state);
         ns::Store store(cfg.database, cfg.self, ns::now(), cfg.snapshots, cfg.mappings);
         auto path = root / "bridge.sock";
+        auto admin_path = root / "admin.sock";
+        if (std::filesystem::is_socket(admin_path)) std::filesystem::remove(admin_path);
         if (std::filesystem::is_socket(path)) std::filesystem::remove(path);
         boost::asio::io_context io(1);
         ns::Service service(io, cfg, store, path.string());
+        ns::Admin admin(io, admin_path.string(), service);
         boost::asio::signal_set signals(io, SIGTERM, SIGINT);
-        signals.async_wait([&](auto, auto) { service.stop(); });
+        signals.async_wait([&](auto, auto) { admin.stop(); service.stop(); });
         service.start();
         io.run();
         std::filesystem::remove(path);
+        std::filesystem::remove(admin_path);
         return 0;
     } catch (const std::exception&) {
         std::cerr << "Service unavailable. Check configuration, token file, private directory and state database.\n";

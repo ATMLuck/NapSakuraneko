@@ -1,5 +1,6 @@
 #include "onebot11/codec.hpp"
 #include "runtime/config.hpp"
+#include "runtime/trial.hpp"
 #include "storage/store.hpp"
 #include <gtest/gtest.h>
 #include <sqlite3.h>
@@ -200,6 +201,36 @@ TEST_F(State, ExhaustionAndFutureSchemaFailClosed) {
     EXPECT_THROW(Store(path,self,start),std::runtime_error);
 }
 
+TEST(Trial, ScopeExpiryAndSingleUse) {
+    Config cfg{self, "", "", Endpoint("ws://localhost/ws"), {}};
+    cfg.trial = Trial{"20001",group.uin};
+    auto msg = sample();
+    TrialRoute route;
+    EXPECT_FALSE(route.accepts(cfg,msg,start));
+    msg.segments.back().value = " /nsc";
+    EXPECT_TRUE(route.accepts(cfg,msg,start));
+    EXPECT_FALSE(route.accepts(cfg,msg,start+61));
+    msg.segments.front().value = "20001";
+    EXPECT_FALSE(route.accepts(cfg,msg,start));
+    msg.segments.front().value = self;
+    route.grant(msg,1,1);
+    Command send;
+    send.action = Action::Send;
+    send.peer = group;
+    send.segments = {{Segment::Text,"NS-C OK"}};
+    EXPECT_FALSE(route.consume(cfg,send,2,1));
+    EXPECT_FALSE(route.consume(cfg,send,1,2));
+    send.peer.uin = "90001";
+    EXPECT_FALSE(route.consume(cfg,send,1,1));
+    send.peer = group;
+    route.until = TrialRoute::Clock::now();
+    EXPECT_FALSE(route.consume(cfg,send,1,1));
+    route.grant(msg,2,3);
+    EXPECT_TRUE(route.consume(cfg,send,2,3));
+    EXPECT_FALSE(route.consume(cfg,send,2,3));
+    EXPECT_FALSE(route.accepts(cfg,msg,start));
+}
+
 TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     const auto token = root + "/token", config = root + "/config";
     std::ofstream(token) << "placeholder\r\n";
@@ -214,6 +245,18 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     EXPECT_EQ(cfg.token,"placeholder");
     EXPECT_EQ(cfg.heartbeat,30000);
     EXPECT_EQ(cfg.snapshots,7);
+    EXPECT_FALSE(cfg.trial);
+    j["trial"] = {{"privateUin","20001"},{"groupUin","30001"}};
+    EXPECT_EQ(load().trial.value().direct,"20001");
+    for (const auto* invalid : {"", "010", "10001", "-1"}) {
+        j["trial"]["privateUin"] = invalid;
+        EXPECT_THROW(load(),std::exception);
+    }
+    j["trial"] = {{"privateUin","20001"}};
+    EXPECT_THROW(load(),std::exception);
+    j["trial"]["groupUin"] = 30001;
+    EXPECT_THROW(load(),std::exception);
+    j.erase("trial");
     for (const auto* u : {"http://host/ws","ws://host","ws://x@y/ws","ws://host/ws?token=foo",
                           "wss://host:99999/ws","ws://host/ws#fragment"})
         EXPECT_THROW((void)Endpoint(u),std::exception);

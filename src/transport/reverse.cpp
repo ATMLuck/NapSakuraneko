@@ -76,6 +76,7 @@ void Reverse::pulse() {
         auto frame = meta(true);
         if (!space(frame.size())) return lost(false);
         enqueue(std::move(frame));
+        ++pulses_;
         pulse();
     });
 }
@@ -103,15 +104,16 @@ void Reverse::reply(Generation gen, std::size_t reservation, std::string payload
     enqueue(std::move(payload));
 }
 
-void Reverse::event(Generation gen, std::string payload) {
+bool Reverse::event(Generation gen, std::string payload) {
     // Leave at least two slots and a quarter of the bytes for control traffic.
     if (!gen || gen != generation() || !space(payload.size()) ||
         queue_.size() + slots_ + 2 >= cfg_.limits.items ||
         bytes_ + reserved_ + payload.size() > cfg_.limits.bytes * 3 / 4) {
         ++dropped_;
-        return;
+        return false;
     }
     enqueue(std::move(payload));
+    return true;
 }
 
 void Reverse::enqueue(std::string payload) {

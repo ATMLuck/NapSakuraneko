@@ -2,6 +2,7 @@
 
 #include "domain/message.hpp"
 #include "qq/framing.hpp"
+#include "runtime/config.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -31,6 +32,8 @@ class Bridge {
     Local::acceptor server_;
     boost::asio::steady_timer write_deadline_;
     const std::string self_;
+    const std::optional<Trial> trial_;
+    std::string state_ = "disconnected", detail_;
     std::shared_ptr<Socket> socket_;
     std::set<std::string> capabilities_;
     std::string session_;
@@ -44,12 +47,14 @@ class Bridge {
     boost::asio::awaitable<void> accept();
     boost::asio::awaitable<void> read(std::shared_ptr<Socket> s);
 public:
-    Bridge(boost::asio::io_context& io, const std::string& self, const std::string& path);
+    Bridge(boost::asio::io_context& io, const Config& config, const std::string& path);
     std::function<void(bool mismatch, std::string nickname)> changed;
     std::function<void(const Json&, bool recall)> incoming;
     void start();
     void stop();
     bool online() const { return online_; }
+    Json status() const;
+    bool login_ready(bool qr) const;
     std::uint64_t epoch() const { return epoch_; }
     bool supports(const std::string& capability) const { return capabilities_.contains(capability); }
     boost::asio::awaitable<Result> call(const std::string& id, const std::string& name, const Json& data,

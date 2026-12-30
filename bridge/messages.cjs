@@ -28,10 +28,29 @@ function route(msg, binding) {
   return { kind, targetUin, nativePeerId }
 }
 
+// Accept only a native mention of this account. A name in plain text, an
+// @all, an ambiguous UID or an extra element cannot activate the trial.
+function marker(msg, binding, uid) {
+  if (msg.chatType === 1) return textOf(msg) === '/nsc' ? [{ kind: 'text', text: '/nsc' }] : null
+  const parts = msg.elements
+  if (!Array.isArray(parts) || parts.length < 2 || parts.length > 8 ||
+      parts.some(p => p?.elementType !== 1 || typeof p.textElement?.content !== 'string')) return null
+  const at = parts[0].textElement
+  const rest = parts.slice(1).map(p => p.textElement)
+  if (at.atType !== 2 || rest.some(t => t.atType) ||
+      rest.map(t => t.content).join('').trim() !== '/nsc') return null
+  const account = decimal(at.atUid)
+  if (account ? account !== binding.account : !uid || at.atNtUid !== uid) return null
+  if (uid && at.atNtUid && at.atNtUid !== '0' && at.atNtUid !== uid) return null
+  return [{ kind: 'mention', uin: binding.account }, { kind: 'text', text: ' /nsc' }]
+}
+
 class Messages {
-  constructor(service, identity) {
+  constructor(service, identity, trialUid) {
     this.service = service
     this.identity = identity
+    this.trialUid = trialUid
+    this.pending = new Map()
     this.sources = new Map()
     this.since = Math.floor(Date.now() / 1000)
     this.callbacks = listener({
@@ -64,67 +83,84 @@ class Messages {
           time < this.since || time > Date.now()/1000 + 30) continue
       const text = textOf(msg)
       if (senderUin === this.binding.account) {
-        const p = this.pending
+        const p = this.pending.get(peer.kind)
         if (!p || peer.kind !== p.peer.kind || peer.nativePeerId !== p.peer.nativePeerId ||
             text !== p.text || time < p.since || msg.sendStatus !== 2 ||
             (decimal(msg.msgUniqueId) !== p.unique && nativeId !== p.unique) || nativeId === p.sourceId) continue
         p.echo = nativeId
-        this.confirm()
-      } else if (incoming && text === 'NS-A' && !this.sources.has(peer.kind)) {
+        this.confirm(p)
+      } else if (incoming) {
         if (peer.kind === 'private' && senderUin !== peer.targetUin) continue
+        const last = this.sources.get(peer.kind)
+        if (last && (!this.trialUid || last.used || last.nativeId === nativeId || last.time > time)) continue
+        const segments = this.trialUid ? marker(msg, this.binding, this.trialUid())
+          : text === 'NS-A' ? [{ kind: 'text', text }] : null
+        if (!segments) {
+          if (this.trialUid && peer.kind === 'group' && Array.isArray(msg.elements) &&
+              msg.elements.some(e => e?.textElement?.content?.trim?.() === '/nsc'))
+            this.detail = 'mention_unresolved'
+          continue
+        }
+        this.detail = ''
         this.sources.set(peer.kind, { peer, nativeId, time })
-        this.event('message.receive', { senderUin, nativeId, time, peer, segments: [{ kind: 'text', text }] })
+        this.event('message.receive', { senderUin, nativeId, time, peer, segments })
       }
     }
   }
 
-  confirm() {
-    const p = this.pending
-    if (p?.accepted && p.echo) p.finish({ outcome: 'confirmed', data: { nativeId: p.echo, selfEcho: true } })
+  confirm(p) {
+    if (p.accepted && p.echo) p.finish({ outcome: 'confirmed', data: {
+      nativeId: p.echo, selfEcho: true, nativePeerId: p.peer.nativePeerId
+    } })
   }
 
-  async send(data) {
+  async send(data, timeoutMs = 15000) {
     const { peer, account, sourceId, segments } = data
+    const end = Date.now() + Math.min(timeoutMs - 100, 12500)
     const src = this.sources.get(peer.kind)
     const text = segments?.[0]?.text
-    const expected = peer.kind === 'private' ? 'NapSakuraneko 私聊测试' : 'NapSakuraneko 群聊测试'
-    if (!this.canSend || this.pending || !src || src.used || this.binding?.account !== account ||
+    const expected = this.trialUid ? 'NS-C OK'
+      : peer.kind === 'private' ? 'NapSakuraneko 私聊测试' : 'NapSakuraneko 群聊测试'
+    if (!this.canSend || this.pending.has(peer.kind) || !src || src.used || this.binding?.account !== account ||
         account !== this.identity() || src.nativeId !== sourceId ||
-        peer.nativePeerId !== src.peer.nativePeerId || peer.targetUin !== src.peer.targetUin ||
+        (!this.trialUid && peer.nativePeerId !== src.peer.nativePeerId) || peer.targetUin !== src.peer.targetUin ||
         text !== expected || segments.length !== 1 || segments[0].kind !== 'text' ||
-        src.time < Date.now()/1000 - 600) return { outcome: 'rejected' }
+        src.time < Date.now()/1000 - (this.trialUid ? 60 : 600) ||
+        !Number.isSafeInteger(end) || end <= Date.now()) return { outcome: 'rejected' }
     src.used = true
     const chatType = peer.kind === 'private' ? 1 : 2
-    const contact = { chatType, peerUid: peer.nativePeerId, guildId: '' }
+    const contact = { chatType, peerUid: src.peer.nativePeerId, guildId: '' }
     const elements = [{ elementType: 1, elementId: '', textElement: {
       content: text, atType: 0, atUid: '', atNtUid: '', atTinyId: '', atChannelId: ''
     }}]
     let unique
     try { unique = decimal(await this.service.generateMsgUniqueId(chatType, Date.now().toString())) }
     catch { return { outcome: 'rejected' } }
-    if (!unique || !this.binding || this.identity() !== account) return { outcome: 'rejected' }
+    if (!unique || this.sources.get(peer.kind) !== src || this.identity() !== account ||
+        end <= Date.now()) return { outcome: 'rejected' }
 
     return new Promise(resolve => {
       const finish = result => {
         clearTimeout(timer)
-        if (this.pending?.unique === unique) this.pending = undefined
+        if (this.pending.get(peer.kind) === p) this.pending.delete(peer.kind)
         resolve(result)
       }
-      const timer = setTimeout(() => finish({ outcome: 'unknown' }), 12500)
-      this.pending = { unique, peer, text, sourceId, finish, since: Math.floor(Date.now()/1000) }
+      const timer = setTimeout(() => finish({ outcome: 'unknown' }), end - Date.now())
+      const p = { unique, peer: src.peer, text, sourceId, finish, since: Math.floor(Date.now()/1000) }
+      this.pending.set(peer.kind, p)
       try {
         Promise.resolve(this.service.sendMsg(unique, contact, elements, new Map())).then(ret => {
-          if (this.pending?.unique !== unique) return
+          if (this.pending.get(peer.kind) !== p) return
           if (ret?.result !== 0) return finish({ outcome: 'unknown' })
-          this.pending.accepted = true
-          this.confirm()
+          p.accepted = true
+          this.confirm(p)
         }, () => finish({ outcome: 'unknown' }))
       } catch { finish({ outcome: 'unknown' }) }
     })
   }
 
   close() {
-    this.pending?.finish({ outcome: 'unknown' })
+    for (const p of this.pending.values()) p.finish({ outcome: 'unknown' })
     if (this.binding) {
       try { this.service.removeKernelMsgListener(this.callbacks) } catch {}
     }
@@ -132,4 +168,4 @@ class Messages {
     this.sources.clear()
   }
 }
-module.exports = { decimal, listener, Messages }
+module.exports = { decimal, listener, Messages, marker }

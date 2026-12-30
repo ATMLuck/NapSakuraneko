@@ -51,13 +51,22 @@ USER core
 ENTRYPOINT ["/usr/local/bin/napsakuraneko"]
 CMD ["serve", "--config", "/etc/napsakuraneko/config.json"]
 
-FROM qq AS probe
+FROM qq AS client
 USER root
 RUN chown probe:probe /home/probe/.config && \
     grep -Fq '"main": "./application.asar/app_launcher/index.js"' resources/app/package.json && \
     sed -i 's|"main": "./application.asar/app_launcher/index.js"|"main": "./probe/entry.cjs"|' resources/app/package.json
-COPY --from=build /work/build/linux-debug/qq-probe /usr/local/bin/
 COPY bridge/ resources/app/probe/
 COPY --chmod=755 deploy/start.sh /usr/local/bin/start-probe
 USER probe
 ENTRYPOINT ["/usr/local/bin/start-probe"]
+
+FROM client AS trial
+USER root
+RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0
+COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
+ENV NS_QQ_TRIAL=1
+USER probe
+
+FROM client AS probe
+COPY --from=build /work/build/linux-debug/qq-probe /usr/local/bin/

@@ -9,6 +9,14 @@ const { version } = require('../package.json')
 const getSession = launch(() => require('../application.asar/app_launcher/index.js'))
 
 let native, login, loginEvents, confirmedUin = '', messages, currentUin = ''
+let scope, report
+function trial(binding, event) {
+  if (!binding || !['account','private','group'].every(k =>
+    typeof binding[k] === 'string' && decimal(binding[k])) || binding.account === binding.private)
+    throw new Error('Trial targets required')
+  scope = binding
+  report = event
+}
 const isLogin = win => win && !win.isDestroyed() && win.isVisible() &&
   /^app:\/\/\.\/renderer\/(?:login|newLogin)\.html(?:[?#]|$)/.test(win.webContents.getURL())
 const mainWindow = () => BrowserWindow.getAllWindows().find(win =>
@@ -92,6 +100,10 @@ async function status() {
   }
   if (currentUin !== uin) disable()
   if (!uin) return { state: 'unavailable', detail: 'identity_missing' }
+  if (scope && uin !== scope.account) {
+    disable()
+    return { state: 'online', uin } // The core will close the mismatched session.
+  }
   currentUin = uin
   let detail = 'session_missing'
   if (!messages) {
@@ -99,13 +111,21 @@ async function status() {
     if (service) {
       detail = 'listener_missing'
       if (typeof service.addKernelMsgListener === 'function') {
-        messages = new Messages(service, () => isLogin(globalThis.loginWin) || !mainWindow()
-          ? '' : decimal(globalThis.authData?.uin))
+        const next = new Messages(service, () => isLogin(globalThis.loginWin) || !mainWindow() ||
+          currentUin !== uin ? '' : decimal(globalThis.authData?.uin),
+          scope ? () => globalThis.authData?.uid : undefined)
+        if (scope) {
+          if (!next.canSend) return { state: 'unavailable', detail: 'send_missing' }
+          if (next.subscribe(scope, report).outcome !== 'confirmed')
+            return { state: 'unavailable', detail: 'listener_missing' }
+        }
+        messages = next
       }
     }
   }
+  if (scope && !messages) return { state: 'unavailable', detail }
   return { state: 'online', uin, receive: !!messages, send: !!messages?.canSend,
-           detail: messages ? 'main_window' : detail }
+           detail: messages ? messages.detail || 'main_window' : detail }
 }
 
 async function request(packet, event) {
@@ -122,6 +142,12 @@ async function request(packet, event) {
     return { outcome: clicked ? 'confirmed' : 'rejected' }
   }
   const live = await status()
+  if (scope) {
+    if (messages && live.state === 'online' && live.uin === scope.account &&
+        packet.name === 'message.send' && Number.isSafeInteger(packet.timeoutMs))
+      return messages.send({ ...packet.data, account: scope.account }, packet.timeoutMs)
+    return { outcome: 'rejected' }
+  }
   if (messages && live.state === 'online' && live.uin === packet.data.account) {
     if (packet.name === 'message.subscribe') return messages.subscribe(packet.data, event)
     if (packet.name === 'message.send') return messages.send(packet.data)
@@ -134,5 +160,7 @@ function close() {
   try { login?.removeKernelLoginListener(loginEvents) } catch {}
 }
 
-app.whenReady().then(() => connect(version, { status, request, close }, () => app.quit()))
+const adapter = { status, request, close }
+if (process.env.NS_QQ_TRIAL === '1') adapter.trial = trial
+app.whenReady().then(() => connect(version, adapter, () => app.quit()))
 app.once('before-quit', close)

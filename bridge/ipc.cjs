@@ -29,9 +29,9 @@ function reader(handler) {
 }
 
 // The supervisor owns the process lifetime. A disconnected bridge never replays work.
-function connect(build, adapter, stop) {
-  const client = net.createConnection('/run/napsakuraneko/bridge.sock')
-  let seq = 0, session, timer, working = false, checking = false
+function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') {
+  const client = net.createConnection(path)
+  let seq = 0, session, timer, working = 0, checking = false
   function write(packet) {
     if (client.destroyed) return
     if (client.writableLength > limit) return client.destroy()
@@ -47,26 +47,28 @@ function connect(build, adapter, stop) {
     finally { checking = false }
   }
   async function request(packet) {
-    working = true
+    ++working
     let answer
     try { answer = await adapter.request(packet, event) }
     catch { answer = { outcome: packet.name === 'message.send' ? 'unknown' : 'rejected' } }
-    working = false
+    --working
     write({ kind: 'result', id: packet.id, data: {}, ...answer })
   }
   const read = reader(packet => {
     if (packet.v !== 1) throw new Error()
     if (!session && packet.kind === 'welcome' && /^[0-9a-f]{32}$/.test(packet.session)) {
+      if (adapter.trial) adapter.trial(packet.trial, event)
+      else if (packet.trial) throw new Error()
       session = packet.session
       timer = setInterval(report, 3000)
       void report()
     } else if (session && packet.session === session && packet.kind === 'request' &&
-               typeof packet.id === 'string' && !working) {
+               typeof packet.id === 'string' && working < (adapter.trial ? 8 : 1)) {
       void request(packet)
     } else throw new Error()
   })
   client.on('connect', () => write({
-    kind: 'hello', clientBuild: build, bridgeBuild: 'stage-a',
+    kind: 'hello', clientBuild: build, bridgeBuild: adapter.trial ? 'stage-c' : 'stage-a',
     capabilities: ['session.status', 'session.qr', 'session.continue', 'message.receive', 'message.send']
   }))
   client.on('data', chunk => { try { read(chunk) } catch { client.destroy() } })

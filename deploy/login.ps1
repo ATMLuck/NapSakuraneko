@@ -1,4 +1,7 @@
 # The only image source is the QR element of the in-container Linux QQ login window.
+param([switch]$StageC)
+$container = if ($StageC) { 'napsakuraneko-c' } else { 'napsakuraneko-a' }
+$program = if ($StageC) { 'napsakuraneko' } else { 'qq-probe' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -28,7 +31,7 @@ $button.BringToFront()
 $button.Add_Click({
     $button.Enabled = $false
     $label.Text = 'Confirm on your phone if prompted.'
-    docker exec napsakuraneko-a qq-probe continue-login | Out-Null
+    docker exec $container $program continue-login | Out-Null
 })
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 3500
@@ -42,7 +45,7 @@ function Update-ProbePicture {
     $timer.Stop()
     try {
         if ([DateTime]::UtcNow -gt $until) { $form.Close(); return }
-        $status = docker exec napsakuraneko-a qq-probe status | ConvertFrom-Json
+        $status = docker exec $container $program status | ConvertFrom-Json
         if (!$status.bridge) { throw 'Offline' }
         if ($status.state -eq 'online') { $form.Close(); return }
         $button.Visible = $status.detail -eq 'quick_login'
@@ -56,7 +59,7 @@ function Update-ProbePicture {
             $label.Text = 'Linux QQ  /  ' + $status.detail
             return
         }
-        $reply = docker exec napsakuraneko-a qq-probe login | ConvertFrom-Json
+        $reply = docker exec $container $program login | ConvertFrom-Json
         if (!$reply.png) { throw 'QR not ready' }
         $stream = [IO.MemoryStream]::new([Convert]::FromBase64String($reply.png))
         try {

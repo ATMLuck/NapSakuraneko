@@ -48,7 +48,7 @@ Endpoint::Endpoint(const std::string& url) {
 
 Config load_config(const std::string& file) {
     const auto j = ob::parse(read(file, 65536));
-    fields(j, {"configVersion","account","network","storage","limits"});
+    fields(j, {"configVersion","account","network","storage","limits","trial"});
     check(setting(j, "configVersion", 0, 1, 1) == 1);
     fields(j.at("account"), {"expectedUin"});
     auto self = j.at("account").at("expectedUin").get<std::string>();
@@ -81,6 +81,15 @@ Config load_config(const std::string& file) {
     auto db = s.at("database").get<std::string>();
     check(db.starts_with('/') && db.find('\0') == db.npos);
     Config cfg{self, db, token, Endpoint(w.at("url")), {}};
+    if (j.contains("trial")) {
+        const auto& t = j.at("trial");
+        fields(t, {"privateUin","groupUin"});
+        Trial trial{t.at("privateUin").get<std::string>(), t.at("groupUin").get<std::string>()};
+        number(trial.direct);
+        number(trial.group);
+        check(trial.direct != self);
+        cfg.trial = std::move(trial);
+    }
     cfg.heartbeat = setting(w, "heartInterval", cfg.heartbeat, 10, 3600000);
     cfg.retry = setting(w, "reconnectInterval", cfg.retry, 10, 3600000);
     cfg.retry_max = setting(w, "reconnectMaxInterval", cfg.retry_max, 10, 3600000);

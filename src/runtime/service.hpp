@@ -2,6 +2,7 @@
 
 #include "onebot11/codec.hpp"
 #include "qq/bridge.hpp"
+#include "runtime/trial.hpp"
 #include "storage/store.hpp"
 #include "transport/reverse.hpp"
 #include <boost/asio/thread_pool.hpp>
@@ -13,6 +14,7 @@ public:
     Service(boost::asio::io_context& io, const Config& config, Store& store, const std::string& path);
     void start();
     void stop();
+    boost::asio::awaitable<Json> manage(std::string cmd);
 private:
     using Key = std::pair<Channel, std::string>;
     struct Job {
@@ -35,6 +37,10 @@ private:
     bool healthy_ = true, stopping_{};
     std::size_t items_{}, bytes_{};
     std::map<Key, std::deque<Task>> sends_;
+    TrialRoute direct_, group_;
+    TrialRoute& route(const Peer& peer) { return peer.group() ? group_ : direct_; }
+    std::size_t members_{}, member_failures_{};
+    bool login_busy_{};
 
     Status state() const;
     void schedule_cleanup();

@@ -12,7 +12,8 @@ RUN set -eu; test "$(dpkg --print-architecture)" = amd64; \
 FROM platform AS sdk
 RUN apt-get install -y --no-install-recommends \
     cmake g++ ninja-build git curl pkg-config zip unzip tar libboost-dev \
-    nlohmann-json3-dev libgtest-dev nodejs
+    nlohmann-json3-dev libgtest-dev nodejs node-ws openssl \
+    libboost-url-dev libssl-dev libsqlite3-dev
 WORKDIR /work
 
 FROM platform AS desktop
@@ -40,6 +41,15 @@ COPY tests tests
 COPY bridge bridge
 RUN cmake --preset linux-debug -DPROBE_SYSTEM_DEPS=ON && \
     cmake --build --preset linux-debug && ctest --preset linux-debug --output-on-failure
+
+FROM platform AS service
+RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 && \
+    useradd -M -u 11001 -s /usr/sbin/nologin core && \
+    install -d -m 0700 -o core -g core /run/napsakuraneko /var/lib/napsakuraneko
+COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
+USER core
+ENTRYPOINT ["/usr/local/bin/napsakuraneko"]
+CMD ["serve", "--config", "/etc/napsakuraneko/config.json"]
 
 FROM qq AS probe
 USER root

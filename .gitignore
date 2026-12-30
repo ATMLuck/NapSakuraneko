@@ -17,3 +17,8 @@ CMakeUserPresets.json
 *.log
 /state/
 /.local/
+/config/config.json
+*.db
+*.db-wal
+*.db-shm
+*.db-journal

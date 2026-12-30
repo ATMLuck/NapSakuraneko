@@ -1,0 +1,47 @@
+#pragma once
+#include "runtime/config.hpp"
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ssl/context.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <random>
+
+namespace ns {
+using Generation = std::uint64_t;
+class Wire;
+
+// All calls and completions run on the service's single network executor.
+class Reverse {
+public:
+    Reverse(boost::asio::io_context& io, const Config& cfg);
+    std::function<void(std::string)> on_frame;
+    std::function<std::string(bool)> meta;
+    void online(bool value);
+    void stop();
+    Generation generation() const { return connected_ ? epoch_ : 0; }
+    bool reserve(std::size_t bytes);
+    void reply(Generation gen, std::size_t reservation, std::string payload);
+    void event(Generation gen, std::string payload);
+private:
+    void start();
+    void lost(bool auth);
+    void pulse();
+    void enqueue(std::string payload);
+    void write();
+    bool space(std::size_t bytes) const;
+    boost::asio::io_context& io_;
+    const Config& cfg_;
+    boost::asio::ssl::context ssl_;
+    boost::asio::steady_timer retry_, heartbeat_;
+    std::shared_ptr<Wire> wire_;
+    Generation epoch_{};
+    bool enabled_{}, connected_{};
+    int backoff_;
+    std::mt19937 random_{std::random_device{}()};
+    std::chrono::steady_clock::time_point since_;
+    std::deque<std::shared_ptr<std::string>> queue_;
+    std::size_t bytes_{}, reserved_{}, slots_{}, dropped_{};
+};
+} // namespace ns

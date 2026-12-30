@@ -1,18 +1,9 @@
 #pragma once
 
 #include "domain/probe.hpp"
-#include <nlohmann/json.hpp>
-#include <array>
-#include <string_view>
+#include "qq/framing.hpp"
 
 namespace ns {
-using Json = nlohmann::json;
-inline constexpr std::size_t max_frame = 1024 * 1024;
-using Header = std::array<unsigned char, 4>;
-std::string frame(const Json& value);
-std::size_t length(Header header);
-std::string nonce();
-
 // Owned by a single io_context. All public status is redacted.
 class Probe {
 public:

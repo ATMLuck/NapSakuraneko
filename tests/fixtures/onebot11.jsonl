@@ -1,0 +1,27 @@
+{"case":"connect","direction":"to_app","frame":{"time":1800000000,"self_id":10001,"post_type":"meta_event","meta_event_type":"lifecycle","sub_type":"connect"}}
+{"case":"private","direction":"to_app","frame":{"time":1800000002,"self_id":10001,"post_type":"message","message_type":"private","sub_type":"friend","message_id":101,"user_id":20001,"message":[{"type":"text","data":{"text":"/ping"}}],"raw_message":"/ping","font":0,"sender":{"user_id":20001,"nickname":"小林"}}}
+{"case":"private","direction":"to_impl","frame":{"action":"send_private_msg","params":{"user_id":20001,"message":[{"type":"text","data":{"text":"pong"}}],"self_id":10001},"echo":{"seq":1}}}
+{"case":"private","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"message_id":102},"echo":{"seq":1}}}
+{"case":"group","direction":"to_app","frame":{"time":1800000010,"self_id":10001,"post_type":"message","message_type":"group","sub_type":"normal","message_id":201,"user_id":20001,"message":[{"type":"at","data":{"qq":"10001"}},{"type":"text","data":{"text":" /ping"}}],"raw_message":"[CQ:at,qq=10001] /ping","font":0,"sender":{"user_id":20001,"nickname":"小林","card":"林","role":"member"},"group_id":30001,"anonymous":null}}
+{"case":"group","direction":"to_impl","frame":{"action":"get_group_member_info","params":{"group_id":30001,"user_id":10001,"no_cache":false,"self_id":10001},"echo":{"seq":2}}}
+{"case":"group","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"group_id":30001,"user_id":10001,"nickname":"樱","card":"樱助手","sex":"unknown","age":0,"area":"","join_time":1799000000,"last_sent_time":1799900000,"level":"1","role":"member","unfriendly":false,"title":"","title_expire_time":0,"card_changeable":false},"echo":{"seq":2}}}
+{"case":"group","direction":"to_impl","frame":{"action":"send_group_msg","params":{"group_id":30001,"message":[{"type":"text","data":{"text":"pong"}}],"self_id":10001},"echo":{"seq":3}}}
+{"case":"group","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"message_id":202},"echo":{"seq":3}}}
+{"case":"quote","direction":"to_app","frame":{"time":1800000014,"self_id":10001,"post_type":"message","message_type":"group","sub_type":"normal","message_id":203,"user_id":20001,"message":[{"type":"reply","data":{"id":"202"}},{"type":"text","data":{"text":"收到了"}}],"raw_message":"[CQ:reply,id=202]收到了","font":0,"sender":{"user_id":20001,"nickname":"小林","card":"林","role":"member"},"group_id":30001,"anonymous":null}}
+{"case":"quote","direction":"to_impl","frame":{"action":"get_msg","params":{"message_id":202,"self_id":10001},"echo":{"seq":4}}}
+{"case":"quote","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"time":1800000011,"self_id":10001,"message_type":"group","sub_type":"normal","message_id":202,"real_id":202,"group_id":30001,"user_id":10001,"sender":{"user_id":10001,"nickname":"樱","card":"樱助手","role":"member"},"message":[{"type":"text","data":{"text":"pong"}}],"raw_message":"pong","font":0,"anonymous":null},"echo":{"seq":4}}}
+{"case":"out_of_order","direction":"to_impl","frame":{"action":"get_login_info","params":{},"echo":{"seq":5}}}
+{"case":"out_of_order","direction":"to_impl","frame":{"action":"get_status","params":{},"echo":{"seq":6}}}
+{"case":"out_of_order","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"online":true,"good":true},"echo":{"seq":6}}}
+{"case":"out_of_order","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"user_id":10001,"nickname":"樱"},"echo":{"seq":5}}}
+{"case":"heartbeat","direction":"to_app","frame":{"time":1800000030,"self_id":10001,"post_type":"meta_event","meta_event_type":"heartbeat","status":{"online":true,"good":true},"interval":30000}}
+{"case":"unknown","direction":"to_impl","frame":{"action":"test_unknown_action","params":{},"echo":{"seq":7}}}
+{"case":"unknown","direction":"to_app","frame":{"status":"failed","retcode":1404,"data":null,"echo":{"seq":7}}}
+{"case":"bad_params","direction":"to_impl","frame":{"action":"send_group_msg","params":{"message":[{"type":"text","data":{"text":"pong"}}]},"echo":0}}
+{"case":"bad_params","direction":"to_app","frame":{"status":"failed","retcode":1400,"data":null,"echo":0}}
+{"case":"literal","direction":"to_impl","frame":{"action":"send_msg","params":{"message_type":"private","user_id":20001,"message":"[CQ:at,qq=all] 原样保留","auto_escape":true},"echo":["literal",false]}}
+{"case":"literal","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"message_id":103},"echo":["literal",false]}}
+{"case":"null_echo","direction":"to_impl","frame":{"action":"get_status","params":{},"echo":null}}
+{"case":"null_echo","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"online":true,"good":true},"echo":null}}
+{"case":"no_echo","direction":"to_impl","frame":{"action":"get_status","params":{}}}
+{"case":"no_echo","direction":"to_app","frame":{"status":"ok","retcode":0,"data":{"online":true,"good":true}}}

@@ -1,0 +1,61 @@
+#include "runtime/service.hpp"
+#include <boost/asio/signal_set.hpp>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <filesystem>
+#include <iostream>
+
+namespace {
+struct DirectoryLock {
+    int fd;
+    explicit DirectoryLock(const std::filesystem::path& path)
+        : fd(::open(path.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) {
+        if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB)) {
+            if (fd >= 0) ::close(fd);
+            throw std::runtime_error("directory unavailable");
+        }
+    }
+    ~DirectoryLock() { ::close(fd); }
+};
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        ::umask(0077);
+        if (argc != 4 || std::string_view(argv[2]) != "--config" ||
+            (std::string_view(argv[1]) != "serve" && std::string_view(argv[1]) != "check-config")) {
+            std::cerr << "napsakuraneko serve|check-config --config <path>\n";
+            return 2;
+        }
+        const auto cfg = ns::load_config(argv[3]);
+        if (std::string_view(argv[1]) == "check-config") {
+            std::cout << "Configuration valid\n";
+            return 0;
+        }
+        const auto* dir = std::getenv("NS_RUN_DIR");
+        std::filesystem::path root = dir ? dir : "/run/napsakuraneko";
+        struct stat info{};
+        if (!root.is_absolute() || lstat(root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) ||
+            info.st_uid != geteuid() || (info.st_mode & 0077) != 0) throw std::runtime_error("runtime directory");
+        DirectoryLock lock(root);
+        const auto state = std::filesystem::path(cfg.database).parent_path();
+        std::optional<DirectoryLock> state_lock;
+        if (!std::filesystem::equivalent(state, root)) state_lock.emplace(state);
+        ns::Store store(cfg.database, cfg.self, ns::now(), cfg.snapshots, cfg.mappings);
+        auto path = root / "bridge.sock";
+        if (std::filesystem::is_socket(path)) std::filesystem::remove(path);
+        boost::asio::io_context io(1);
+        ns::Service service(io, cfg, store, path.string());
+        boost::asio::signal_set signals(io, SIGTERM, SIGINT);
+        signals.async_wait([&](auto, auto) { service.stop(); });
+        service.start();
+        io.run();
+        std::filesystem::remove(path);
+        return 0;
+    } catch (const std::exception&) {
+        std::cerr << "Service unavailable. Check configuration, token file, private directory and state database.\n";
+        return 1;
+    }
+}

@@ -1,12 +1,10 @@
 #pragma once
 
-#include <cstdint>
+#include "domain/message.hpp"
 #include <optional>
 #include <string>
 
 namespace ns {
-enum class Channel { Private, Group };
-
 struct Target {
     std::string uin;
     std::string native_peer;

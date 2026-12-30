@@ -1,0 +1,61 @@
+#pragma once
+
+#include "domain/message.hpp"
+#include "qq/framing.hpp"
+#include <boost/asio/awaitable.hpp>
+#include <boost/asio/local/stream_protocol.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
+
+namespace ns {
+using Deadline = std::chrono::steady_clock::time_point;
+struct Result {
+    Error error = Error::Unavailable;
+    Json data;
+};
+class Bridge {
+    using Local = boost::asio::local::stream_protocol;
+    using Socket = Local::socket;
+    struct Pending {
+        boost::asio::steady_timer timer;
+        std::function<bool()> valid;
+        bool& delivered;
+        Json packet;
+        std::string bytes;
+        std::optional<Result> result;
+    };
+    boost::asio::io_context& io_;
+    Local::acceptor server_;
+    boost::asio::steady_timer write_deadline_;
+    const std::string self_;
+    std::shared_ptr<Socket> socket_;
+    std::set<std::string> capabilities_;
+    std::string session_;
+    std::uint64_t epoch_{}, seq_{};
+    bool online_{}, writing_{};
+    std::deque<std::shared_ptr<Pending>> queue_;
+    std::map<std::string, std::shared_ptr<Pending>> pending_;
+    void offline(bool mismatch = false);
+    void packet(const Json& j);
+    void write_next();
+    boost::asio::awaitable<void> accept();
+    boost::asio::awaitable<void> read(std::shared_ptr<Socket> s);
+public:
+    Bridge(boost::asio::io_context& io, const std::string& self, const std::string& path);
+    std::function<void(bool mismatch, std::string nickname)> changed;
+    std::function<void(const Json&, bool recall)> incoming;
+    void start();
+    void stop();
+    bool online() const { return online_; }
+    std::uint64_t epoch() const { return epoch_; }
+    bool supports(const std::string& capability) const { return capabilities_.contains(capability); }
+    boost::asio::awaitable<Result> call(const std::string& id, const std::string& name, const Json& data,
+                                        Deadline end, std::function<bool()> valid, bool& delivered);
+};
+
+Message incoming_message(const Json& data, const std::string& self, bool recall);
+Json send_data(const Command& cmd, const std::string& reply_native);
+} // namespace ns

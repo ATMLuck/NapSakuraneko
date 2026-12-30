@@ -1,0 +1,284 @@
+#include "runtime/service.hpp"
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/use_awaitable.hpp>
+#include <iostream>
+
+namespace ns {
+namespace io = boost::asio;
+using namespace std::chrono;
+using io::awaitable;
+using io::use_awaitable;
+namespace {
+template<class F>
+awaitable<std::invoke_result_t<F>> invoke_db(F fn) {
+    co_return fn();
+}
+// co_spawn returns to the caller's executor. Each caller owns all referenced
+// values until completion. The DB thread never touches socket or queue state.
+template<class F>
+auto database(io::thread_pool& worker, F fn) {
+    return io::co_spawn(worker, invoke_db(std::move(fn)), use_awaitable);
+}
+Result failed(Error e) { return {e, nullptr}; }
+Result ok(Json data) { return {Error::Ok, std::move(data)}; }
+} // namespace
+
+Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epoch()).count(); }
+
+Service::Service(io::io_context& io, const Config& config, Store& store, const std::string& path)
+    : io_(io), cfg_(config), store_(store), bridge_(io, config.self, path), ws_(io, config), cleanup_(io) {
+    bridge_.changed = [this](bool mismatch, std::string nickname) {
+        if (mismatch || stopping_) {
+            nickname_.clear();
+            ws_.stop();
+        } else {
+            if (bridge_.online()) nickname_ = std::move(nickname);
+            ws_.online(bridge_.online());
+        }
+    };
+    bridge_.incoming = [this](const Json& data, bool recall) { incoming(data, recall); };
+    ws_.on_frame = [this](std::string s) { input(std::move(s)); };
+    ws_.meta = [this](bool beat) {
+        return (beat ? ob::heartbeat(cfg_.self, now(), cfg_.heartbeat, state()) : ob::connect(cfg_.self, now())).dump();
+    };
+}
+
+void Service::start() {
+    bridge_.start();
+    schedule_cleanup();
+}
+void Service::stop() {
+    stopping_ = true;
+    cleanup_.cancel();
+    ws_.stop();
+    bridge_.stop();
+}
+Status Service::state() const {
+    return {bridge_.online(), bridge_.online() && healthy_ && ws_.generation() &&
+            bridge_.supports("message.receive") && bridge_.supports("message.send")};
+}
+void Service::failure() {
+    if (healthy_) std::cerr << "State unavailable, restart after checking storage\n";
+    healthy_ = false;
+}
+void Service::schedule_cleanup() {
+    cleanup_.expires_after(minutes(1));
+    cleanup_.async_wait([this](auto ec) {
+        if (ec) return;
+        io::co_spawn(db_, invoke_db([this] { store_.purge(now()); }),
+            io::bind_executor(io_, [this](std::exception_ptr e) {
+                if (e) failure();
+                if (!stopping_) schedule_cleanup();
+            }));
+    });
+}
+
+void Service::incoming(const Json& data, bool recall) {
+    if (!healthy_) return;
+    const auto size = data.dump().size();
+    if (items_ >= cfg_.limits.items || bytes_ + size > cfg_.limits.bytes) {
+        std::cerr << "Client event queue full\n";
+        if (recall) failure(); // do not serve a possibly withdrawn snapshot
+        return;
+    }
+    Message msg;
+    try { msg = incoming_message(data, cfg_.self, recall); }
+    catch (const std::exception&) { return; }
+    ++items_;
+    bytes_ += size;
+    io::co_spawn(io_, ingest(std::move(msg), recall, ws_.generation(), bridge_.epoch()),
+        [this, size](std::exception_ptr e) {
+            --items_;
+            bytes_ -= size;
+            if (e) failure();
+        });
+}
+
+awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch) {
+    auto saved = co_await database(db_, [&]() -> Saved {
+        if (recall) {
+            store_.recall(msg.peer, msg.native_id, now());
+            return {};
+        }
+        auto& first = msg.segments.front();
+        if (first.kind == Segment::Reply) {
+            auto target = store_.locate(msg.peer, first.value, now());
+            if (!target || target->recalled) return {};
+            first.value = std::to_string(target->id);
+        }
+        return store_.receive(msg, now());
+    });
+    if (saved.inserted && msg.sender.uin != cfg_.self && epoch == bridge_.epoch())
+        ws_.event(gen, ob::message(cfg_.self, saved.id, msg).dump());
+}
+
+void Service::input(std::string frame) {
+    const auto start = steady_clock::now();
+    const auto gen = ws_.generation();
+    auto req = ob::decode(frame, cfg_.self);
+    const auto size = frame.size();
+    const auto reservation = req.echo.size() + 128;
+    if (req.error != Error::Ok || items_ >= cfg_.limits.items || bytes_ + size > cfg_.limits.bytes ||
+        !ws_.reserve(reservation)) {
+        ws_.reply(gen, 0, ob::response(req, req.error == Error::Ok ? Error::Busy : req.error));
+        return;
+    }
+    ++items_;
+    bytes_ += size;
+    const bool sending = req.command.action == Action::Send;
+    auto end = start + milliseconds(sending ? cfg_.limits.send_ms : cfg_.limits.query_ms);
+    auto job = std::make_shared<Job>(Job{std::move(req), gen, bridge_.epoch(), size, reservation,
+                                          io::steady_timer(io_, end)});
+    job->timer.async_wait([this, job, sending](auto ec) {
+        if (!ec) complete(*job, sending && job->delivered ? Error::Uncertain : Error::Busy);
+    });
+    if (sending) {
+        auto& peer = job->request.command.peer;
+        auto& queue = sends_[{peer.channel, peer.uin}];
+        queue.push_back(job);
+        if (queue.size() > 1) return;
+    }
+    launch(job);
+}
+
+void Service::launch(Task job) {
+    io::co_spawn(io_, execute(*job), [this, job](std::exception_ptr e, Result result) {
+        const auto& cmd = job->request.command;
+        if (e) {
+            failure();
+            result = failed(cmd.action == Action::Send && job->delivered ? Error::Uncertain : Error::Unavailable);
+        }
+        complete(*job, result.error, std::move(result.data));
+        --items_;
+        bytes_ -= job->size;
+        if (cmd.action == Action::Send) {
+            auto it = sends_.find({cmd.peer.channel, cmd.peer.uin});
+            it->second.pop_front();
+            if (it->second.empty()) sends_.erase(it);
+            else launch(it->second.front());
+        }
+    });
+}
+
+void Service::complete(Job& job, Error error, Json data) {
+    if (job.done) return;
+    job.done = true;
+    job.timer.cancel();
+    auto payload = ob::response(job.request, error, std::move(data));
+    if (payload.size() > cfg_.limits.frame) payload = ob::response(job.request, Error::Busy);
+    ws_.reply(job.gen, job.reservation, std::move(payload));
+}
+
+bool Service::active(const Job& job) const {
+    return !job.done && job.gen == ws_.generation() && job.client == bridge_.epoch() &&
+           bridge_.online() && healthy_ && steady_clock::now() < job.timer.expiry();
+}
+
+awaitable<Result> Service::execute(Job& job) {
+    const auto& cmd = job.request.command;
+    if (job.done || job.gen != ws_.generation()) co_return failed(Error::Busy);
+    if (cmd.action == Action::Status) co_return ok(ob::status(state()));
+    if (cmd.action == Action::Version)
+        co_return ok({{"app_name","NapSakuraneko"},{"app_version",NS_VERSION},{"protocol_version","v11"}});
+    if (cmd.action == Action::Login && active(job) && bridge_.supports("session.info")) {
+        const std::string id = nonce(), capability = "session.info";
+        const auto data = Json::object();
+        auto result = co_await bridge_.call(id, capability, data, job.timer.expiry(),
+                                            [&] { return active(job); }, job.delivered);
+        if (result.error != Error::Ok)
+            co_return failed(result.error == Error::Uncertain ? Error::Busy : result.error);
+        if (!result.data.contains("uin") || result.data.at("uin") != cfg_.self) {
+            ws_.stop();
+            co_return failed(Error::Unavailable);
+        }
+        if (result.data.contains("nickname") && result.data.at("nickname").is_string())
+            nickname_ = result.data.at("nickname").get<std::string>();
+    }
+    if (cmd.action == Action::Login)
+        co_return ok({{"user_id",number(cfg_.self)},{"nickname",nickname_}});
+    if (!healthy_) co_return failed(Error::Unavailable);
+    if (cmd.action == Action::Get) {
+        auto msg = co_await database(db_, [&] { return store_.get(cmd.id, now()); });
+        if (!msg) co_return failed(Error::Missing);
+        co_return ok(ob::message(cfg_.self, cmd.id, *msg, true));
+    }
+    if (!active(job)) co_return failed(Error::Unavailable);
+    if (cmd.action == Action::Send) co_return co_await send(job);
+    co_return co_await profile(job);
+}
+
+awaitable<Result> Service::profile(Job& job) {
+    const auto& cmd = job.request.command;
+    const bool member = cmd.action == Action::Member;
+    const std::string capability = member ? "member.get" : "user.get";
+    if (!bridge_.supports(capability)) co_return failed(Error::Unsupported);
+    Json data{{"userUin",cmd.user},{"noCache",cmd.no_cache}};
+    if (member) data["groupUin"] = cmd.peer.uin;
+    const auto id = nonce();
+    auto result = co_await bridge_.call(id, capability, data, job.timer.expiry(),
+                                        [&] { return active(job); }, job.delivered);
+    if (result.error == Error::Uncertain) co_return failed(Error::Busy);
+    if (result.error != Error::Ok) co_return result;
+    try {
+        const auto& j = result.data;
+        if (j.at("userUin") != cmd.user || (member && j.at("groupUin") != cmd.peer.uin))
+            co_return failed(Error::Unsupported);
+        Json out{{"user_id",number(cmd.user)},{"nickname",j.at("nickname").get<std::string>()},
+                 {"sex",j.value("sex","unknown")},{"age",j.value("age",0)}};
+        if (member) {
+            out.update({{"group_id",number(cmd.peer.uin)},{"card",j.value("card","")},{"area",j.value("area","")},
+                        {"role",j.value("role","member")},{"level",j.value("level","")},
+                        {"join_time",j.value("joinTime",0LL)},{"last_sent_time",j.value("lastSentTime",0LL)},
+                        {"title",j.value("title","")},{"title_expire_time",j.value("titleExpireTime",0LL)},
+                        {"unfriendly",j.value("unfriendly",false)},{"card_changeable",j.value("cardChangeable",false)}});
+        }
+        co_return ok(std::move(out));
+    } catch (const Json::exception&) { co_return failed(Error::Unsupported); }
+}
+
+awaitable<Result> Service::send(Job& job) {
+    const auto& cmd = job.request.command;
+    if (!bridge_.supports("message.send")) co_return failed(Error::Unsupported);
+    std::string target;
+    if (cmd.segments.front().kind == Segment::Reply) {
+        auto id = static_cast<MessageId>(number(cmd.segments.front().value));
+        auto m = co_await database(db_, [&] { return store_.locate(id, now()); });
+        if (!m || m->recalled || !m->peer.same(cmd.peer)) co_return failed(Error::Missing);
+        target = m->native_id;
+    }
+    const auto data = send_data(cmd, target);
+    if (data.dump().size() + 256 > max_frame) co_return failed(Error::Invalid);
+    if (!active(job)) co_return failed(Error::Unavailable);
+    const auto op = nonce();
+    co_await database(db_, [&] { store_.prepare(op, cmd.peer, now()); });
+    if (active(job)) co_await database(db_, [&] { store_.dispatch(op, now()); });
+    const std::string name = "message.send";
+    auto result = co_await bridge_.call(op, name, data, job.timer.expiry(), [&] { return active(job); }, job.delivered);
+    Message msg{cmd.peer, {}, now(), {cfg_.self, nickname_, {}, {}}, cmd.segments};
+    if (result.error == Error::Ok) {
+        try {
+            const auto& ack = result.data;
+            msg.native_id = ack.at("nativeId").get<std::string>();
+            if (msg.native_id.empty() || msg.native_id.size() > 256 ||
+                (ack.contains("senderUin") && ack.at("senderUin") != cfg_.self) ||
+                (ack.contains("peer") && (ack.at("peer").at("targetUin") != cmd.peer.uin ||
+                  ack.at("peer").at("kind") != (cmd.peer.group() ? "group" : "private"))))
+                result.error = Error::Uncertain;
+            msg.sender.card = ack.value("card","");
+            msg.sender.role = ack.value("role","");
+            msg.peer.native = ack.value("nativePeerId","");
+            if (ack.contains("time")) {
+                const auto& t = ack.at("time");
+                msg.time = number(t.is_string() ? t.get<std::string>() : t.dump());
+            }
+        } catch (const std::exception&) { result.error = Error::Uncertain; }
+    }
+    if (result.error != Error::Ok) {
+        co_await database(db_, [&] { store_.finish(op, result.error == Error::Uncertain, now()); });
+        co_return failed(result.error);
+    }
+    auto id = co_await database(db_, [&] { return store_.confirm(op, msg, now()); });
+    co_return ok({{"message_id",id}});
+}
+} // namespace ns

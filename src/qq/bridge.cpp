@@ -1,0 +1,211 @@
+#include "qq/bridge.hpp"
+#include "onebot11/codec.hpp"
+#include <boost/asio.hpp>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace ns {
+namespace io = boost::asio;
+using namespace std::chrono;
+using io::awaitable;
+using io::use_awaitable;
+namespace {
+void check(bool ok) {
+    if (!ok) throw std::invalid_argument("invalid client packet");
+}
+std::string uin(const Json& j) {
+    auto value = j.get<std::string>();
+    number(value);
+    return value;
+}
+void close(io::local::stream_protocol::socket& socket) {
+    boost::system::error_code ignored;
+    socket.close(ignored);
+}
+} // namespace
+
+Bridge::Bridge(io::io_context& io, const std::string& self, const std::string& path)
+    : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(self) {}
+
+void Bridge::start() {
+    io::co_spawn(io_, accept(), [this](std::exception_ptr e) { if (e && server_.is_open()) io_.stop(); });
+}
+void Bridge::stop() {
+    server_.close();
+    if (socket_) close(*socket_);
+    offline();
+}
+void Bridge::offline(bool mismatch) {
+    if (online_) ++epoch_;
+    online_ = false;
+    for (auto& [_, p] : pending_) p->timer.cancel();
+    pending_.clear();
+    queue_.clear();
+    if (writing_) close(*socket_);
+    write_deadline_.cancel();
+    changed(mismatch, {});
+}
+
+awaitable<void> Bridge::accept() {
+    for (;;) {
+        auto s = std::make_shared<Socket>(io_);
+        co_await server_.async_accept(*s, use_awaitable);
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (socket_ || getsockopt(s->native_handle(), SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+            peer.uid != geteuid()) continue;
+        socket_ = s;
+        session_.clear();
+        capabilities_.clear();
+        seq_ = 0;
+        io::co_spawn(io_, read(s), [this, s](std::exception_ptr) {
+            close(*s);
+            offline();
+            socket_.reset();
+            writing_ = false;
+        });
+    }
+}
+
+awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
+    io::steady_timer timeout(io_);
+    for (;;) {
+        timeout.expires_after(session_.empty() ? 5s : 35s);
+        timeout.async_wait([s](auto ec) { if (!ec) close(*s); });
+        Header header;
+        co_await io::async_read(*s, io::buffer(header), use_awaitable);
+        std::string body(length(header), '\0');
+        co_await io::async_read(*s, io::buffer(body), use_awaitable);
+        const auto j = ob::parse(body);
+        check(j.at("v") == 1);
+        if (session_.empty()) {
+            const auto& caps = j.at("capabilities");
+            check(j.at("kind") == "hello" && caps.is_array() && caps.size() <= 32 &&
+                  j.value("bridgeBuild","") != "stage-a");
+            for (const auto& cap : caps) capabilities_.insert(cap.get<std::string>());
+            check(supports("session.status"));
+            session_ = nonce();
+            auto welcome = frame({{"v",1},{"kind","welcome"},{"session",session_}});
+            co_await io::async_write(*s, io::buffer(welcome), use_awaitable);
+        } else packet(j);
+    }
+}
+
+void Bridge::packet(const Json& j) {
+    check(j.at("session") == session_);
+    if (j.at("kind") == "result") {
+        auto it = pending_.find(j.at("id").get<std::string>());
+        if (it == pending_.end()) return; // completed, timed out or cancelled
+        auto& p = *it->second;
+        if (!p.delivered || p.result || steady_clock::now() >= p.timer.expiry()) return;
+        auto& outcome = j.at("outcome");
+        if (outcome == "confirmed" && j.contains("data") && j.at("data").is_object())
+            p.result = Result{Error::Ok, j.at("data")};
+        else p.result = Result{outcome == "rejected" ? Error::Unsupported : Error::Uncertain, {}};
+        p.timer.cancel();
+        return;
+    }
+    check(j.at("kind") == "event" && j.at("seq").is_number_unsigned() && j.at("seq") == ++seq_);
+    const auto& name = j.at("name");
+    const auto& data = j.at("data");
+    if (name == "session.status") {
+        if (data.at("state") != "online") return offline();
+        if (!data.contains("uin") || data.at("uin") != self_) {
+            offline(true);
+            close(*socket_);
+            return;
+        }
+        if (!online_) ++epoch_;
+        online_ = true;
+        changed(false, data.value("nickname", ""));
+    } else if (online_ && (name == "message.receive" || name == "message.recalled")) {
+        check(supports(name.get<std::string>()));
+        incoming(data, name == "message.recalled");
+    }
+}
+
+awaitable<Result> Bridge::call(const std::string& id, const std::string& name, const Json& data,
+                               Deadline end, std::function<bool()> valid, bool& delivered) {
+    if (!online_ || !valid()) co_return Result{};
+    Json packet{{"v",1},{"kind","request"},{"name",name},{"session",session_},{"id",id},{"data",data}};
+    auto p = std::make_shared<Pending>(Pending{io::steady_timer(io_, end), std::move(valid), delivered,
+                                               std::move(packet), {}, {}});
+    check(pending_.emplace(id, p).second);
+    queue_.push_back(p);
+    write_next();
+    boost::system::error_code ec;
+    co_await p->timer.async_wait(io::redirect_error(use_awaitable, ec));
+    pending_.erase(id);
+    std::erase(queue_, p);
+    if (p->result) co_return std::move(*p->result);
+    co_return Result{delivered ? Error::Uncertain : ec ? Error::Unavailable : Error::Busy, {}};
+}
+
+void Bridge::write_next() {
+    while (!writing_ && !queue_.empty()) {
+        auto p = queue_.front();
+        queue_.pop_front();
+        auto left = duration_cast<milliseconds>(p->timer.expiry() - steady_clock::now()).count();
+        if (!p->valid() || left <= 0) {
+            p->result = Result{Error::Busy, {}};
+            p->timer.expires_at(steady_clock::now());
+            continue;
+        }
+        try {
+            p->packet["timeoutMs"] = left;
+            p->bytes = frame(p->packet);
+            p->packet = nullptr;
+        } catch (const std::invalid_argument&) {
+            p->result = Result{Error::Invalid, {}};
+            p->timer.expires_at(steady_clock::now());
+            continue;
+        }
+        write_deadline_.expires_at(std::min(p->timer.expiry(), steady_clock::now() + 3s));
+        write_deadline_.async_wait([s = socket_](auto ec) { if (!ec) close(*s); });
+        writing_ = p->delivered = true;
+        io::async_write(*socket_, io::buffer(p->bytes), [this, p, s = socket_](auto ec, auto) {
+            if (socket_ != s) return;
+            write_deadline_.cancel();
+            writing_ = false;
+            if (ec) close(*s);
+            else write_next();
+        });
+    }
+}
+
+Message incoming_message(const Json& data, const std::string& self, bool recall) {
+    auto& peer = data.at("peer");
+    check(peer.at("kind") == "group" || peer.at("kind") == "private");
+    Message msg;
+    msg.peer = {peer.at("kind") == "group" ? Channel::Group : Channel::Private,
+                uin(peer.at("targetUin")), peer.value("nativePeerId","")};
+    msg.native_id = data.at("nativeId").get<std::string>();
+    check(!msg.native_id.empty() && msg.native_id.size() <= 256);
+    if (recall) return msg;
+    msg.sender = {uin(data.at("senderUin")), data.value("nickname",""), data.value("card",""), data.value("role","")};
+    check(msg.peer.group() || msg.sender.uin == self || msg.sender.uin == msg.peer.uin);
+    const auto& time = data.at("time");
+    msg.time = number(time.is_string() ? time.get<std::string>() : time.dump());
+    const auto& parts = data.at("segments");
+    check(parts.is_array() && !parts.empty() && parts.size() <= 1024);
+    for (const auto& s : parts) {
+        const auto& kind = s.at("kind");
+        if (kind == "text") msg.segments.push_back({Segment::Text, s.at("text").get<std::string>()});
+        else if (kind == "mention" && msg.peer.group()) msg.segments.push_back({Segment::Mention, uin(s.at("uin"))});
+        else if (kind == "reply" && msg.segments.empty())
+            msg.segments.push_back({Segment::Reply, s.at("nativeId").get<std::string>()});
+        else throw std::invalid_argument("unsupported segment");
+    }
+    return msg;
+}
+
+Json send_data(const Command& cmd, const std::string& reply_native) {
+    Json parts = Json::array();
+    for (const auto& s : cmd.segments) {
+        if (s.kind == Segment::Text) parts.push_back({{"kind","text"},{"text",s.value}});
+        if (s.kind == Segment::Mention) parts.push_back({{"kind","mention"},{"uin",s.value}});
+        if (s.kind == Segment::Reply) parts.push_back({{"kind","reply"},{"nativeId",reply_native}});
+    }
+    return {{"peer",{{"kind",cmd.peer.group() ? "group" : "private"},{"targetUin",cmd.peer.uin}}},{"segments",parts}};
+}
+} // namespace ns

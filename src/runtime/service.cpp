@@ -1,6 +1,8 @@
 #include "runtime/service.hpp"
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <algorithm>
 #include <iostream>
@@ -12,14 +14,14 @@ using io::awaitable;
 using io::use_awaitable;
 namespace {
 template<class F>
-awaitable<std::invoke_result_t<F>> invoke_db(F fn) {
+awaitable<std::invoke_result_t<F>> invoke_worker(F fn) {
     co_return fn();
 }
 // co_spawn returns to the caller's executor. Each caller owns all referenced
-// values until completion. The DB thread never touches socket or queue state.
+// values until completion. Workers never touch socket or queue state.
 template<class F>
-auto database(io::thread_pool& worker, F fn) {
-    return io::co_spawn(worker, invoke_db(std::move(fn)), use_awaitable);
+auto on_worker(io::thread_pool& worker, F fn) {
+    return io::co_spawn(worker, invoke_worker(std::move(fn)), use_awaitable);
 }
 Result failed(Error e) { return {e, nullptr}; }
 Result ok(Json data) { return {Error::Ok, std::move(data)}; }
@@ -30,12 +32,26 @@ bool valid_route(const Peer& peer) {
                std::string::npos;
 }
 bool effect(Action action) { return action == Action::Send || action == Action::Recall; }
+bool images(const std::vector<Segment>& parts) {
+    return std::any_of(parts.begin(),parts.end(),[](auto& p){ return p.kind == Segment::Image; });
+}
+bool image_test(const Message& msg, const Config& cfg) {
+    if (!cfg.access->users.contains(msg.sender.uin) || msg.time < now()-60 || msg.time > now()+30) return false;
+    const auto& p = msg.segments;
+    if (p.back().kind != Segment::Image) return false;
+    if (p.size() == 1) return true;
+    return msg.peer.group() && p.front() == Segment{Segment::Mention,cfg.self} &&
+           (p.size() == 2 || (p.size() == 3 && p[1].kind == Segment::Text &&
+            (p[1].value == " " || p[1].value == "\xc2\xa0")));
+}
 } // namespace
 
 Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epoch()).count(); }
 
 Service::Service(io::io_context& io, const Config& config, Store& store, const std::string& path)
-    : io_(io), cfg_(config), store_(store), bridge_(io, config, path), ws_(io, config), cleanup_(io) {
+    : io_(io), cfg_(config), store_(store), media_dir_(std::filesystem::path(path).parent_path()/"media"),
+      bridge_(io, config, path), ws_(io, config), cleanup_(io) {
+    if (cfg_.access) media::initialize(media_dir_);
     bridge_.changed = [this](bool mismatch, std::string nickname) {
         if (mismatch || stopping_) {
             nickname_.clear();
@@ -46,10 +62,22 @@ Service::Service(io::io_context& io, const Config& config, Store& store, const s
         }
     };
     bridge_.incoming = [this](const Json& data, bool recall) { incoming(data, recall); };
-    ws_.on_frame = [this](std::string s) { input(std::move(s)); };
+    ws_.on_frame = [this](std::string s) { return input(std::move(s)); };
     ws_.meta = [this](bool beat) {
         return (beat ? ob::heartbeat(cfg_.self, now(), cfg_.heartbeat, state()) : ob::connect(cfg_.self, now())).dump();
     };
+}
+
+Service::~Service() { media_.join(); }
+
+std::shared_ptr<media::Batch> Service::batch() {
+    // Keep the slot through the native acknowledgement, even if the WS
+    // request has timed out. The last reference is owned by the I/O coroutine.
+    ++image_pending_;
+    return {new media::Batch(media_dir_),[this](media::Batch* b) {
+        --image_pending_;
+        io::post(media_,[owned = std::unique_ptr<media::Batch>(b)] {});
+    }};
 }
 
 void Service::start() {
@@ -89,7 +117,7 @@ awaitable<Json> Service::manage(std::string cmd) {
         if (cfg_.access) {
             const auto& rule = *cfg_.access;
             out["access"] = {{"validation",rule.validation},{"features",rule.features},
-                             {"mentionOnly",rule.mention_only},
+                             {"mentionOnly",rule.mention_only},{"images",rule.images},
                              {"allowAllPrivate",rule.all_private},{"allowAllGroups",rule.all_groups},
                              {"privateCount",rule.users.size()},{"groupCount",rule.groups.size()}};
             out["messages"] = {{"reported",reported_},{"duplicates",duplicates_},{"confirmed",confirmed_},
@@ -105,6 +133,8 @@ awaitable<Json> Service::manage(std::string cmd) {
             out["incomingReplies"] = quotes_;
             out["unresolvedReplies"] = unresolved_;
             out["snapshotHits"] = queries_;
+            out["images"] = {{"reported",image_events_},{"confirmed",image_sent_},
+                             {"failed",image_failed_},{"pending",image_pending_}};
         }
         co_return out;
     }
@@ -136,7 +166,7 @@ void Service::schedule_cleanup() {
     cleanup_.expires_after(minutes(1));
     cleanup_.async_wait([this](auto ec) {
         if (ec) return;
-        io::co_spawn(db_, invoke_db([this] { store_.purge(now()); }),
+        io::co_spawn(db_, invoke_worker([this] { store_.purge(now()); }),
             io::bind_executor(io_, [this](std::exception_ptr e) {
                 if (e) failure();
                 if (!stopping_) schedule_cleanup();
@@ -146,7 +176,7 @@ void Service::schedule_cleanup() {
 
 void Service::incoming(const Json& data, bool recall) {
     if (!healthy_) return;
-    const auto size = data.dump().size();
+    auto size = data.dump().size();
     if (items_ >= cfg_.limits.items || bytes_ + size > cfg_.limits.bytes) {
         std::cerr << "Client event queue full\n";
         if (recall) failure(); // do not serve a possibly withdrawn snapshot
@@ -158,6 +188,18 @@ void Service::incoming(const Json& data, bool recall) {
     if (!permitted(msg.peer)) return;
     if (cfg_.access && !recall && (msg.sender.uin == cfg_.self || !valid_route(msg.peer))) return;
     if (cfg_.trial && !recall && !route(msg.peer).accepts(cfg_, msg, now())) return;
+    if (!recall && cfg_.access && cfg_.access->images &&
+        (!image_test(msg,cfg_) || route(msg.peer).used)) return;
+    for (const auto& part : msg.segments) {
+        if (part.kind != Segment::Image) continue;
+        size += 4*((part.bytes+2)/3);
+        if (!cfg_.access || (cfg_.access->validation && !cfg_.access->images) ||
+            !bridge_.supports("image.receive") || part.bytes > cfg_.limits.image_bytes ||
+            size > cfg_.limits.frame || bytes_ + size > cfg_.limits.bytes) {
+            ++image_failed_;
+            return;
+        }
+    }
     std::string actor;
     if (recall && data.contains("operatorUin") && data["operatorUin"].is_string()) {
         try {
@@ -167,17 +209,40 @@ void Service::incoming(const Json& data, bool recall) {
     }
     ++items_;
     bytes_ += size;
-    io::co_spawn(io_, ingest(std::move(msg), recall, ws_.generation(), bridge_.epoch(), std::move(actor)),
-        [this, size](std::exception_ptr e) {
+    // Preserve per-peer order while downloads run. Recalls must bypass the
+    // queue to invalidate a message even while its image is being fetched.
+    const Key key{msg.peer.channel,msg.peer.uin};
+    const auto end = steady_clock::now()+milliseconds(cfg_.limits.image_ms);
+    Turn wait;
+    if (!recall) {
+        auto& queue = receiving_[key];
+        queue.push_back(std::make_shared<io::steady_timer>(io_,Deadline::max()));
+        if (queue.size() > 1) wait = queue.back();
+    }
+    io::co_spawn(io_, ingest(std::move(msg), recall, ws_.generation(), bridge_.epoch(), std::move(actor),
+                             end,std::move(wait)),
+        [this, size, key, recall](std::exception_ptr e) {
             --items_;
             bytes_ -= size;
+            if (!recall) {
+                auto it = receiving_.find(key);
+                it->second.pop_front();
+                if (it->second.empty()) receiving_.erase(it);
+                else it->second.front()->expires_at(steady_clock::now());
+            }
             if (e) failure();
         });
 }
 
-awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch, std::string actor) {
+awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::uint64_t epoch, std::string actor,
+                                Deadline end, Turn wait) {
+    if (wait) {
+        boost::system::error_code ec;
+        co_await wait->async_wait(io::redirect_error(use_awaitable,ec));
+        if (stopping_ || !healthy_ || epoch != bridge_.epoch()) co_return;
+    }
     if (recall) {
-        const auto id = co_await database(db_, [&]() -> MessageId {
+        const auto id = co_await on_worker(db_, [&]() -> MessageId {
             auto old = store_.locate(msg.peer,msg.native_id,now());
             if (old && old->outgoing) msg.sender.uin = cfg_.self;
             else if (old && msg.sender.uin.empty()) {
@@ -191,7 +256,7 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
         }
         co_return;
     }
-    auto saved = co_await database(db_, [&]() -> Saved {
+    auto saved = co_await on_worker(db_, [&]() -> Saved {
         auto& first = msg.segments.front();
         if (first.kind == Segment::Reply) {
             auto target = store_.quoted(msg,now());
@@ -206,49 +271,117 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
         co_return;
     }
     if (msg.sender.uin == cfg_.self || epoch != bridge_.epoch()) co_return;
-    const bool queued = ws_.event(gen, ob::message(cfg_.self, saved.id, msg).dump());
+    const bool has_image = images(msg.segments);
+    std::string payload, digest;
+    if (has_image) {
+        if (image_pending_ < 8 && gen && gen == ws_.generation() && steady_clock::now() < end) {
+            try { payload = co_await image_event(msg,saved.id,gen,epoch,end,digest); }
+            catch (Error) {} // Rejected media must not poison storage health.
+        }
+        if (payload.empty() || epoch != bridge_.epoch() || steady_clock::now() >= end) {
+            ++image_failed_;
+            co_return;
+        }
+    } else payload = ob::message(cfg_.self,saved.id,msg).dump();
+    const bool queued = ws_.event(gen,std::move(payload));
+    if (queued && has_image) ++image_events_;
     if (queued) ++reported_;
     if (queued && msg.segments.front().kind == Segment::Reply) ++quotes_;
     if (queued && cfg_.trial) route(msg.peer).grant(msg, gen, epoch);
     if (queued && cfg_.access && cfg_.access->validation) {
-        if (cfg_.access->features) feature_.observe(msg,saved.id,cfg_,gen,epoch);
+        if (cfg_.access->images) {
+            auto& grant = route(msg.peer);
+            grant.grant(msg,gen,epoch);
+            grant.source = std::move(digest);
+        } else if (cfg_.access->features) feature_.observe(msg,saved.id,cfg_,gen,epoch);
         else check_.observe(msg,cfg_.self,gen,epoch);
     }
 }
 
-void Service::input(std::string frame) {
+awaitable<std::string> Service::image_event(const Message& msg, MessageId id, Generation gen,
+                                             std::uint64_t epoch, Deadline end, std::string& digest) {
+    auto files = batch();
+    Json parts = Json::array();
+    for (const auto& part : msg.segments) {
+        if (part.kind == Segment::Image)
+            parts.push_back({{"elementId",part.value},{"handle",files->allocate("bin")},{"bytes",part.bytes}});
+    }
+    Json request{{"nativeId",msg.native_id},{"images",std::move(parts)},
+                 {"peer",{{"kind",msg.peer.group() ? "group" : "private"},
+                          {"targetUin",msg.peer.uin},{"nativePeerId",msg.peer.native}}}};
+    const auto valid = [&] {
+        return !stopping_ && healthy_ && gen == ws_.generation() && epoch == bridge_.epoch() &&
+               bridge_.online() && steady_clock::now() < end;
+    };
+    const std::string op = nonce(), name = "image.receive";
+    bool delivered = false;
+    auto r = co_await bridge_.call(op,name,request,end,valid,delivered);
+    if (!valid() || r.error != Error::Ok || r.data["nativeId"] != msg.native_id || r.data["peer"] != request["peer"])
+        co_return std::string{};
+    auto payload = co_await on_worker(media_,[&] {
+        auto event = ob::message(cfg_.self,id,msg);
+        std::size_t index{};
+        for (std::size_t i=0; i<msg.segments.size(); ++i) {
+            const auto& s = msg.segments[i];
+            if (s.kind != Segment::Image) continue;
+            auto bytes = files->read(index++,s.bytes);
+            auto info = media::inspect(bytes);
+            if (cfg_.access->images) digest = media::digest(bytes);
+            auto& data = event["message"][i]["data"];
+            data["file"] = std::to_string(id) + "-" + std::to_string(index) + "." + info.extension;
+            data["url"] = std::string(info.extension == "png" ? "data:image/png;base64," :
+                                     "data:image/jpeg;base64,") + media::encode(bytes);
+        }
+        return event.dump();
+    });
+    if (!valid() || payload.size() > cfg_.limits.frame) co_return std::string{};
+    const auto current = co_await on_worker(db_,[&] { return store_.locate(id,now()); });
+    if (!current || current->recalled || !valid()) co_return std::string{};
+    co_return payload;
+}
+
+awaitable<void> Service::input(std::string frame) {
     const auto start = steady_clock::now();
     const auto gen = ws_.generation();
-    auto req = ob::decode(frame, cfg_.self);
+    const auto epoch = bridge_.epoch();
     const auto size = frame.size();
+    ob::Request req;
+    if (size > 65536) {
+        req = co_await on_worker(media_,[&]{ return ob::decode(frame,cfg_.self); });
+        if (gen != ws_.generation()) co_return;
+        if (epoch != bridge_.epoch()) req.error = Error::Unavailable;
+    } else req = ob::decode(frame,cfg_.self);
     const auto reservation = req.echo.size() + 128;
     if (req.error != Error::Ok || items_ >= cfg_.limits.items || bytes_ + size > cfg_.limits.bytes ||
         !ws_.reserve(reservation)) {
         ws_.reply(gen, 0, ob::response(req, req.error == Error::Ok ? Error::Busy : req.error));
-        return;
+        co_return;
     }
     const bool sending = req.command.action == Action::Send;
     const auto allowed = [&] {
         if (!permitted(req.command.peer)) return false;
         if (!cfg_.access || !cfg_.access->validation) return true;
         if (!bridge_.online()) return false;
+        if (cfg_.access->images)
+            return req.command.segments.size() == 1 && images(req.command.segments) && !route(req.command.peer).used;
         return cfg_.access->features ? feature_.consume(req.command,cfg_,gen,bridge_.epoch()) :
                                        check_.consume(req.command,gen,bridge_.epoch());
     };
     if (sending && !allowed()) {
         ++rejected_;
         ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
-        return;
+        co_return;
     }
     if (sending && cfg_.trial && (!bridge_.online() ||
         !route(req.command.peer).consume(cfg_, req.command, gen, bridge_.epoch()))) {
         ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
-        return;
+        co_return;
     }
     ++items_;
     bytes_ += size;
     const bool mutating = effect(req.command.action);
-    auto end = start + milliseconds(mutating ? cfg_.limits.send_ms : cfg_.limits.query_ms);
+    auto end = start + milliseconds(images(req.command.segments) ? cfg_.limits.image_ms :
+                                    mutating ? cfg_.limits.send_ms : cfg_.limits.query_ms);
     auto job = std::make_shared<Job>(Job{std::move(req), gen, bridge_.epoch(), size, reservation,
                                           io::steady_timer(io_, end)});
     job->timer.async_wait([this, job, mutating](auto ec) {
@@ -258,7 +391,7 @@ void Service::input(std::string frame) {
         auto& peer = job->request.command.peer;
         auto& queue = sends_[{peer.channel, peer.uin}];
         queue.push_back(job);
-        if (queue.size() > 1) return;
+        if (queue.size() > 1) co_return;
     }
     launch(job);
 }
@@ -298,6 +431,7 @@ void Service::complete(Job& job, Error error, Json data) {
         if (error != Error::Ok) ++member_failures_;
     }
     if (cmd.action == Action::Send) {
+        if (images(cmd.segments) && error == Error::Ok) ++image_sent_;
         if (error == Error::Ok) ++confirmed_;
         else if (error == Error::Uncertain) ++unknown_;
         else ++rejected_;
@@ -322,6 +456,7 @@ awaitable<Result> Service::execute(Job& job) {
     if (cmd.action == Action::Version) {
         Json version{{"app_name","NapSakuraneko"},{"app_version",NS_VERSION},{"protocol_version","v11"}};
         if (cfg_.access && cfg_.access->features) version["ns_feature_test"] = true;
+        if (cfg_.access && cfg_.access->images) version["ns_image_test"] = true;
         co_return ok(std::move(version));
     }
     if (cmd.action == Action::Login && active(job) && bridge_.supports("session.info")) {
@@ -342,7 +477,7 @@ awaitable<Result> Service::execute(Job& job) {
         co_return ok({{"user_id",number(cfg_.self)},{"nickname",nickname_}});
     if (!healthy_) co_return failed(Error::Unavailable);
     if (cmd.action == Action::Get) {
-        auto msg = co_await database(db_, [&] { return store_.get(cmd.id, now()); });
+        auto msg = co_await on_worker(db_, [&] { return store_.get(cmd.id, now()); });
         if (!msg || !permitted(msg->peer)) co_return failed(Error::Missing);
         co_return ok(ob::message(cfg_.self, cmd.id, *msg, true));
     }
@@ -388,16 +523,18 @@ awaitable<Result> Service::profile(Job& job) {
 awaitable<Result> Service::send(Job& job) {
     const auto& cmd = job.request.command;
     if (!bridge_.supports("message.send")) co_return failed(Error::Unsupported);
+    const bool has_image = images(cmd.segments);
+    if (has_image && (!cfg_.access || !bridge_.supports("image.send"))) co_return failed(Error::Unsupported);
     Peer destination = cmd.peer;
     if (cfg_.access) {
         if (std::any_of(cmd.segments.begin(), cmd.segments.end(), [this](const auto& part) {
                 return (part.kind == Segment::Mention && !bridge_.supports("mention.send")) ||
                        (part.kind == Segment::Reply && !bridge_.supports("reply.send")) ||
-                       part.value.find('\0') != std::string::npos;
+                       (part.kind != Segment::Image && part.value.find('\0') != std::string::npos);
             })) co_return failed(Error::Unsupported);
         if (cmd.peer.group()) destination.native = cmd.peer.uin;
         else {
-            auto peer = co_await database(db_, [&] { return store_.private_route(cmd.peer.uin, now()); });
+            auto peer = co_await on_worker(db_, [&] { return store_.private_route(cmd.peer.uin, now()); });
             if (!peer) co_return failed(Error::Missing);
             destination.native = std::move(*peer);
         }
@@ -406,21 +543,50 @@ awaitable<Result> Service::send(Job& job) {
     std::string target;
     if (cmd.segments.front().kind == Segment::Reply) {
         auto id = static_cast<MessageId>(number(cmd.segments.front().value));
-        auto m = co_await database(db_, [&] { return store_.locate(id, now()); });
+        auto m = co_await on_worker(db_, [&] { return store_.locate(id, now()); });
         if (!m || m->recalled || !m->peer.same(cmd.peer)) co_return failed(Error::Missing);
         target = m->native_id;
     }
     auto data = send_data(cmd, target);
+    std::shared_ptr<media::Batch> files;
+    if (has_image) {
+        if (!active(job) || image_pending_ >= 8) co_return failed(Error::Busy);
+        files = batch();
+        std::string digest;
+        try {
+            co_await on_worker(media_,[&] {
+                for (std::size_t i=0; i<cmd.segments.size(); ++i) {
+                    const auto& part = cmd.segments[i];
+                    if (part.kind != Segment::Image) continue;
+                    auto bytes = media::decode(part.value,cfg_.limits.image_bytes);
+                    auto info = media::inspect(bytes);
+                    if (cfg_.access->images) digest = media::digest(bytes);
+                    data["segments"][i].update({{"handle",files->write(bytes,info)},{"bytes",bytes.size()},
+                                                {"width",info.width},{"height",info.height}});
+                }
+            });
+        } catch (Error error) {
+            co_return failed(error);
+        }
+        if (!active(job)) co_return failed(Error::Busy);
+        auto& grant = route(cmd.peer);
+        if (cfg_.access->images && (digest != grant.source || !grant.take(job.gen,job.client)))
+            co_return failed(Error::Unsupported);
+    }
     if (cfg_.access) data["peer"]["nativePeerId"] = destination.native;
     if (cfg_.trial) data["sourceId"] = route(cmd.peer).source;
     if (data.dump().size() + 256 > max_frame) co_return failed(Error::Invalid);
     if (!active(job)) co_return failed(Error::Unavailable);
     const auto op = nonce();
-    co_await database(db_, [&] { store_.prepare(op, cmd.peer, now()); });
-    if (active(job)) co_await database(db_, [&] { store_.dispatch(op, now()); });
+    co_await on_worker(db_, [&] { store_.prepare(op, cmd.peer, now()); });
+    if (active(job)) co_await on_worker(db_, [&] { store_.dispatch(op, now()); });
     const std::string name = "message.send";
     auto result = co_await bridge_.call(op, name, data, job.timer.expiry(), [&] { return active(job); }, job.delivered);
-    Message msg{cmd.peer, {}, now(), {cfg_.self, nickname_, {}, {}}, cmd.segments};
+    Message msg{cmd.peer, {}, now(), {cfg_.self, nickname_, {}, {}}, {}};
+    for (auto& part : cmd.segments) {
+        if (part.kind == Segment::Image) msg.segments.push_back({Segment::Image,{}});
+        else msg.segments.push_back(part);
+    }
     if (result.error == Error::Ok) {
         try {
             const auto& ack = result.data;
@@ -446,10 +612,10 @@ awaitable<Result> Service::send(Job& job) {
         } catch (const std::exception&) { result.error = Error::Uncertain; }
     }
     if (result.error != Error::Ok) {
-        co_await database(db_, [&] { store_.finish(op, result.error == Error::Uncertain, now()); });
+        co_await on_worker(db_, [&] { store_.finish(op, result.error == Error::Uncertain, now()); });
         co_return failed(result.error);
     }
-    auto id = co_await database(db_, [&] { return store_.confirm(op, msg, now()); });
+    auto id = co_await on_worker(db_, [&] { return store_.confirm(op, msg, now()); });
     if (cfg_.access && cfg_.access->features && FeatureCheck::is_target(cmd) && active(job))
         feature_.recall_id = id;
     co_return ok({{"message_id",id}});
@@ -458,7 +624,7 @@ awaitable<Result> Service::send(Job& job) {
 awaitable<Result> Service::recall(Job& job) {
     const auto id = job.request.command.id;
     if (cfg_.trial || !bridge_.supports("message.recall")) co_return failed(Error::Unsupported);
-    auto m = co_await database(db_, [&] { return store_.locate(id,now()); });
+    auto m = co_await on_worker(db_, [&] { return store_.locate(id,now()); });
     if (!m || m->recalled || !permitted(m->peer)) co_return failed(Error::Missing);
     if (!m->outgoing || (cfg_.access && !valid_route(m->peer))) co_return failed(Error::Unsupported);
     if (!active(job)) co_return failed(Error::Unavailable);
@@ -467,9 +633,9 @@ awaitable<Result> Service::recall(Job& job) {
          !feature_.remove(id,job.gen,job.client))) co_return failed(Error::Unsupported);
 
     const auto op = nonce();
-    if (!(co_await database(db_, [&] { return store_.prepare_recall(op,id,now()); })))
+    if (!(co_await on_worker(db_, [&] { return store_.prepare_recall(op,id,now()); })))
         co_return failed(Error::Busy);
-    if (active(job)) co_await database(db_, [&] { store_.dispatch(op,now()); });
+    if (active(job)) co_await on_worker(db_, [&] { store_.dispatch(op,now()); });
     const std::string name = "message.recall";
     Json data{{"nativeId",m->native_id},{"peer",{{"kind",m->peer.group() ? "group" : "private"},
               {"targetUin",m->peer.uin},{"nativePeerId",m->peer.native}}}};
@@ -478,10 +644,10 @@ awaitable<Result> Service::recall(Job& job) {
         r.data["nativeId"] != m->native_id || r.data["peer"] != data["peer"] ||
         r.data["operatorUin"] != cfg_.self || r.data["observed"] != true)) r.error = Error::Uncertain;
     if (r.error != Error::Ok) {
-        co_await database(db_, [&] { store_.finish(op,r.error == Error::Uncertain,now()); });
+        co_await on_worker(db_, [&] { store_.finish(op,r.error == Error::Uncertain,now()); });
         co_return failed(r.error);
     }
-    bool first = co_await database(db_, [&] { return store_.recall(m->peer,m->native_id,now(),op); });
+    bool first = co_await on_worker(db_, [&] { return store_.recall(m->peer,m->native_id,now(),op); });
     if (first && job.client == bridge_.epoch() &&
         ws_.event(job.gen,ob::recalled(cfg_.self,now(),m->peer,id,cfg_.self,cfg_.self).dump())) ++notices_;
     co_return ok(nullptr);

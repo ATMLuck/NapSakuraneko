@@ -5,7 +5,7 @@ program=qq-probe
 args=(serve)
 if [[ "${NS_VALIDATION_ONLY:-}" == 1 ]]; then
   case "${NS_CLIENT_SETUP:-}" in
-    interactive|features|mention) ;;
+    interactive|features|mention|images) ;;
     *) exit 1 ;;
   esac
 fi

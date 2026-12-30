@@ -29,8 +29,9 @@ struct Peer {
     bool same(const Peer& p) const { return channel == p.channel && uin == p.uin; }
 };
 struct Segment {
-    enum Kind { Text, Mention, Reply } kind;
-    std::string value; // literal text, UIN, or decimal short ID respectively
+    enum Kind { Text, Mention, Reply, Image } kind;
+    std::string value; // image input is transient and never part of the stored snapshot
+    std::size_t bytes{};
     bool operator==(const Segment&) const = default;
 };
 struct Sender {

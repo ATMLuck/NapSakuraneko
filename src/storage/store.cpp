@@ -86,7 +86,8 @@ PRAGMA user_version=1;
 
 std::string snapshot(const Message& msg) {
     Json parts = Json::array();
-    for (const auto& s : msg.segments) parts.push_back({static_cast<int>(s.kind), s.value});
+    for (const auto& s : msg.segments)
+        parts.push_back({static_cast<int>(s.kind), s.kind == Segment::Image ? "" : s.value});
     return Json{{"time", msg.time}, {"sender", msg.sender.uin}, {"nickname", msg.sender.nickname},
                 {"card", msg.sender.card}, {"role", msg.sender.role}, {"parts", parts}}.dump();
 }
@@ -221,7 +222,7 @@ std::optional<Message> Store::get(MessageId id, Seconds now) {
                 {j.at("sender"), j.at("nickname"), j.at("card"), j.at("role")}, {}};
     for (const auto& s : j.at("parts")) {
         auto k = s.at(0).get<int>();
-        require(k >= Segment::Text && k <= Segment::Reply);
+        require(k >= Segment::Text && k <= Segment::Image);
         msg.segments.push_back({static_cast<Segment::Kind>(k), s.at(1)});
     }
     return msg;

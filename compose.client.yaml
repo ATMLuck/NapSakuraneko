@@ -27,7 +27,7 @@ services:
     environment:
       NS_CLIENT_SETUP: ${NS_CLIENT_SETUP:-file}
     tmpfs:
-      - /run/napsakuraneko:uid=11001,gid=11001,mode=0700,size=32m
+      - /run/napsakuraneko:uid=11001,gid=11001,mode=0700,size=64m
     volumes:
       - type: bind
         source: ${NS_CLIENT_CONFIG:-./config/config.json}

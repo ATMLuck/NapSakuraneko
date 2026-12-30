@@ -13,12 +13,14 @@ struct Endpoint {
 struct Limits {
     std::size_t frame = 16777216, items = 256, bytes = 33554432;
     int query_ms = 5000, send_ms = 15000;
+    int image_ms = 60000;
+    std::size_t image_bytes = 8388608;
 };
 struct Trial {
     std::string direct, group;
 };
 struct Access {
-    bool all_private{}, all_groups{}, validation{}, features{}, mention_only{};
+    bool all_private{}, all_groups{}, validation{}, features{}, mention_only{}, images{};
     std::set<std::string> users, groups;
     bool allows(bool group, const std::string& uin) const {
         return group ? all_groups || groups.contains(uin) : all_private || users.contains(uin);

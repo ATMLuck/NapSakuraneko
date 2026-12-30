@@ -108,7 +108,8 @@ Config load_config(const std::string& file) {
         const std::string_view mode = setup ? setup : "file";
         rule.mention_only = mode == "mention";
         rule.features = mode == "features" || rule.mention_only;
-        check(mode == "file" || mode == "interactive" || rule.features);
+        rule.images = mode == "images";
+        check(mode == "file" || mode == "interactive" || rule.features || rule.images);
         rule.validation = mode != "file";
         if (rule.validation)
             check(!rule.all_private && !rule.all_groups && rule.users.size() == 1 && rule.groups.size() == 1);
@@ -136,8 +137,8 @@ Config load_config(const std::string& file) {
     limit.bytes = setting(l, "queueBytes", 33554432, 2048, 268435456);
     limit.query_ms = setting(l, "queryTimeoutMs", limit.query_ms, 10, 300000);
     limit.send_ms = setting(l, "sendTimeoutMs", limit.send_ms, 10, 300000);
-    setting(l, "imageTimeoutMs", 60000, 10, 300000);
-    setting(l, "maxImageBytes", 8388608, 1, 67108864);
+    limit.image_ms = setting(l, "imageTimeoutMs", limit.image_ms, 10, 300000);
+    limit.image_bytes = setting(l, "maxImageBytes", 8388608, 1, 67108864);
     check(limit.bytes >= limit.frame);
     return cfg;
 }

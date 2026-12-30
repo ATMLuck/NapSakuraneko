@@ -73,7 +73,7 @@ class BeastWire final : public Wire, public std::enable_shared_from_this<BeastWi
         while (!stopped_) {
             co_await socket_.async_read(buffer, use_awaitable);
             if (!socket_.got_text()) throw std::invalid_argument("binary WS frame");
-            if (!stopped_) received(beast::buffers_to_string(buffer.data()));
+            if (!stopped_) co_await received(beast::buffers_to_string(buffer.data()));
             buffer.consume(buffer.size());
         }
     }

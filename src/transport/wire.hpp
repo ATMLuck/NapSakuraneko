@@ -8,7 +8,7 @@ struct Wire {
     virtual void write(std::shared_ptr<std::string> text) = 0;
     virtual void cancel() = 0;
     std::function<void()> ready, written;
-    std::function<void(std::string)> received;
+    std::function<boost::asio::awaitable<void>(std::string)> received;
     std::function<void(bool)> failed;
 };
 

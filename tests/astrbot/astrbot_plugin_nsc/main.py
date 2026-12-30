@@ -1,11 +1,40 @@
 """Fixed reply for a dedicated NapSakuraneko test instance only."""
 import asyncio
+from pathlib import Path
 
 from astrbot.api import star
+from astrbot.api.message_components import Image
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 
 class Main(star.Star):
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def image_test(self, event: AstrMessageEvent):
+        """Resolve an actual Image component and let the adapter serialize it back."""
+        if event.get_platform_id() != "napsakuraneko_c":
+            return
+        pictures = [part for part in event.get_messages() if isinstance(part, Image)]
+        if len(pictures) != 1:
+            return
+        try:
+            version = await event.bot.call_action("get_version_info")
+            if version.get("ns_image_test") is not True:
+                return
+            event.stop_event()
+            picture = pictures[0]
+            # AstrBot may have already materialized the data URI. Only read
+            # the event's original inline data or its own managed temp file.
+            ref = picture.url or ""
+            if not ref.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
+                path = Path(ref)
+                if not path.is_absolute() or not path.resolve().is_relative_to(Path(get_astrbot_temp_path()).resolve()):
+                    return
+                event.track_temporary_local_file(str(path))
+            yield event.chain_result([Image.fromBase64(await picture.convert_to_base64())])
+        except Exception:
+            return
+
     @filter.command("nsc")
     async def nsc(self, event: AstrMessageEvent):
         """Check the OneBot text round trip without a model."""

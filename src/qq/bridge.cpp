@@ -142,7 +142,8 @@ void Bridge::packet(const Json& j) {
                            "main_window","identity_missing","session_missing","listener_missing","send_missing",
                            "mention_unresolved","member_uid_missing","member_lookup_failed","member_not_found",
                            "member_name_missing","member_identity_mismatch","source_missing","source_invalid","recall_unconfirmed",
-                           "send_unconfirmed","echo_mismatch","reply_unparsed"}) {
+                           "send_unconfirmed","echo_mismatch","reply_unparsed","image_invalid","image_missing",
+                           "image_download","image_path","image_copy","image_upload","image_echo"}) {
             if (data.value("detail","") == label) detail_ = label;
         }
         if (data.at("state") != "online") {
@@ -158,7 +159,7 @@ void Bridge::packet(const Json& j) {
             return;
         }
         if (access_ && data.contains("features")) {
-            for (auto cap : {"member.get","mention.send","reply.send","message.recall"}) {
+            for (auto cap : {"member.get","mention.send","reply.send","message.recall","image.send","image.receive"}) {
                 if (data.at("features").value(cap,false)) capabilities_.insert(cap);
                 else capabilities_.erase(cap);
             }
@@ -245,9 +246,18 @@ Message incoming_message(const Json& data, const std::string& self, bool recall)
     check(msg.sequence.size() <= 32);
     const auto& parts = data.at("segments");
     check(parts.is_array() && !parts.empty() && parts.size() <= 1024);
+    unsigned images = 0;
     for (const auto& s : parts) {
         const auto& kind = s.at("kind");
         if (kind == "text") msg.segments.push_back({Segment::Text, s.at("text").get<std::string>()});
+        else if (kind == "image") {
+            auto id = s.at("elementId").get<std::string>();
+            check(++images <= 9 && !id.empty() && id.size() <= 20 &&
+                  id.find_first_not_of("0123456789") == std::string::npos && id.front() != '0');
+            const auto& size = s.at("bytes");
+            check(size.is_number_unsigned() && size > 0 && size <= 67108864);
+            msg.segments.push_back({Segment::Image,std::move(id),size.get<std::size_t>()});
+        }
         else if (kind == "mention" && msg.peer.group()) msg.segments.push_back({Segment::Mention, uin(s.at("uin"))});
         else if (kind == "reply" && msg.segments.empty()) {
             msg.segments.push_back({Segment::Reply, s.at("nativeId").get<std::string>()});
@@ -266,6 +276,7 @@ Json send_data(const Command& cmd, const std::string& reply_native) {
         if (s.kind == Segment::Text) parts.push_back({{"kind","text"},{"text",s.value}});
         if (s.kind == Segment::Mention) parts.push_back({{"kind","mention"},{"uin",s.value}});
         if (s.kind == Segment::Reply) parts.push_back({{"kind","reply"},{"nativeId",reply_native}});
+        if (s.kind == Segment::Image) parts.push_back({{"kind","image"}});
     }
     return {{"peer",{{"kind",cmd.peer.group() ? "group" : "private"},{"targetUin",cmd.peer.uin}}},{"segments",parts}};
 }

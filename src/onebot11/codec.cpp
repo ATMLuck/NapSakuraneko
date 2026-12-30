@@ -72,6 +72,13 @@ Segment segment(const Json& part) {
     check(data.is_object());
     if (type == "text") return {Segment::Text, data.at("text").get<std::string>()};
     if (type == "reply") return {Segment::Reply, std::to_string(short_id(data.at("id")))};
+    if (type == "image") {
+        if (!data.contains("file") || data.value("type","") == "flash") throw Error::Unsupported;
+        const auto& file = data.at("file").get_ref<const std::string&>();
+        if (!file.starts_with("base64://")) throw Error::Unsupported;
+        check(file.size() > 9);
+        return {Segment::Image, file.substr(9)};
+    }
     if (type == "at") {
         if (data.at("qq") == "all") throw Error::Unsupported;
         return {Segment::Mention, id(data.at("qq"))};
@@ -182,7 +189,9 @@ std::vector<Segment> segments(const Json& message, bool literal) {
     }
     check(!out.empty() && out.size() <= 1024);
     bool content = false;
+    unsigned images = 0;
     for (const auto& s : out) {
+        if (s.kind == Segment::Image) check(++images <= 9);
         if (s.kind == Segment::Reply) check(&s == &out.front());
         else if (!s.value.empty()) content = true;
     }
@@ -195,6 +204,7 @@ std::string raw(const std::vector<Segment>& parts) {
     for (const auto& s : parts) {
         if (s.kind == Segment::Mention) text += "[CQ:at,qq=" + s.value + "]";
         else if (s.kind == Segment::Reply) text += "[CQ:reply,id=" + s.value + "]";
+        else if (s.kind == Segment::Image) text += "[CQ:image,file=image]";
         else for (char c : s.value) {
             if (c == '&') text += "&amp;";
             else if (c == '[') text += "&#91;";
@@ -249,6 +259,10 @@ Json message(const std::string& self, MessageId mid, const Message& msg, bool qu
     }
     Json parts = Json::array();
     for (const auto& s : msg.segments) {
+        if (s.kind == Segment::Image) {
+            parts.push_back({{"type","image"},{"data",{{"file","image"}}}});
+            continue;
+        }
         const auto type = s.kind == Segment::Text ? "text" : s.kind == Segment::Mention ? "at" : "reply";
         const auto key = s.kind == Segment::Text ? "text" : s.kind == Segment::Mention ? "qq" : "id";
         parts.push_back({{"type", type}, {"data", {{key, s.value}}}});

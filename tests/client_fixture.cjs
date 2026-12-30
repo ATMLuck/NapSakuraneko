@@ -31,11 +31,11 @@ async function until(predicate,label,ms=6000) {
   throw Error('Timed out waiting for '+label)
 }
 
-async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='file') {
+async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='file',options={}) {
   const env = {...process.env,NS_RUN_DIR:dir,NS_QQ_CLIENT:'1',NS_CLIENT_SETUP:setup}
   const cfg = {configVersion:1,account:{expectedUin:self},access:rule,storage:{database:dir+'/state.db'},
     network:{websocketClients:[{enable:true,name:'test',url,tokenFile,heartInterval:200,
-      reconnectInterval:60,reconnectMaxInterval:500}]},limits:{sendTimeoutMs:1800}}
+      reconnectInterval:60,reconnectMaxInterval:500}]},limits:{sendTimeoutMs:1800,...options.limits}}
   fs.writeFileSync(dir+'/config',JSON.stringify(cfg))
   const cli = async (...args)=>JSON.parse((await runFile(binary,args,{env,encoding:'utf8'})).stdout)
   const child = spawn(binary,['serve','--config',dir+'/config'],{env,stdio:'inherit'})
@@ -50,6 +50,7 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
   }
   const adapter = new ClientMessages({
     addKernelMsgListener(cb){callbacks=cb},
+    downloadRichMedia:options.download || (()=>({result:1})),
     removeKernelMsgListener(cb){assert.equal(cb,callbacks)},
     generateMsgUniqueId(){return String(8500000000000000000n+BigInt(++sequence))},
     sendMsg(msgUniqueId,contact,elements) {
@@ -61,6 +62,10 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
       sent.push({target,content,contact,elements,echo})
       remember(echo)
       const finish=()=>callbacks.onMsgInfoListUpdate([echo,echo])
+      if (options.pictureEcho && elements.some(e=>e.picElement)) {
+        options.pictureEcho(echo,callbacks)
+        return {result:0}
+      }
       if (content==='hold') setTimeout(finish,250)
       else if (content!=='lost') finish()
       return {result:0}
@@ -73,7 +78,7 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
       removed.push(id)
       const msg=history.get(peer.peerUid+':'+id)
       assert.equal(msg.senderUin,self)
-      const content=msg.elements[0].textElement.content
+      const content=msg.elements[0].textElement?.content
       if (content==='late') setTimeout(()=>recalled(msg,self),120)
       else if (content!=='missing') recalled(msg,self)
       return {result:0}
@@ -93,7 +98,7 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
       else memberEvents.onMemberInfoChange(g,1,infos)
       return {result:0}
     }
-  })
+  },dir+'/media',dir+'/profile')
   let client
   async function close() {
     if (child.exitCode===null && !child.signalCode) {

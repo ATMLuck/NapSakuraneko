@@ -13,7 +13,7 @@ FROM platform AS sdk
 RUN apt-get install -y --no-install-recommends \
     cmake g++ ninja-build git curl pkg-config zip unzip tar libboost-dev \
     nlohmann-json3-dev libgtest-dev nodejs node-ws openssl \
-    libboost-url-dev libssl-dev libsqlite3-dev
+    libboost-url-dev libssl-dev libsqlite3-dev libpng-dev libjpeg-dev
 WORKDIR /work
 
 FROM platform AS desktop
@@ -43,7 +43,7 @@ RUN cmake --preset linux-debug -DPROBE_SYSTEM_DEPS=ON && \
     cmake --build --preset linux-debug && ctest --preset linux-debug --output-on-failure
 
 FROM platform AS service
-RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 && \
+RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 libpng16-16t64 libjpeg-turbo8 && \
     useradd -M -u 11001 -s /usr/sbin/nologin core && \
     install -d -m 0700 -o core -g core /run/napsakuraneko /var/lib/napsakuraneko
 COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
@@ -63,7 +63,7 @@ ENTRYPOINT ["/usr/local/bin/start-probe"]
 
 FROM client AS desktop-core
 USER root
-RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 && \
+RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 libpng16-16t64 libjpeg-turbo8 && \
     install -d -m 0700 -o probe -g probe /var/lib/napsakuraneko
 COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
 USER probe

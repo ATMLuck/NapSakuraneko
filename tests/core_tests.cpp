@@ -1,4 +1,6 @@
 #include "onebot11/codec.hpp"
+#include "media/images.hpp"
+#include <jpeglib.h>
 #include "runtime/config.hpp"
 #include "runtime/trial.hpp"
 #include "storage/store.hpp"
@@ -118,6 +120,80 @@ protected:
         return result;
     }
 };
+
+TEST(Media, DecodingAndCq) {
+    auto img = ob::segments("left[CQ:image,file=base64://YWJj]right");
+    ASSERT_EQ(img.size(),3u);
+    EXPECT_EQ(img[1].kind,Segment::Image);
+    EXPECT_EQ(media::decode(img[1].value,3),"abc");
+    EXPECT_EQ(ob::raw(img),"left[CQ:image,file=image]right");
+    for (auto s : {"","a","aa","aaa","A=AA","A/B=","QQ+A\n","ab==","=A==","A==="})
+        EXPECT_THROW(media::decode(s,10),Error);
+    for (auto s : {"YQ==","YWI=","YWJj"}) {
+        const auto bytes = media::decode(s,3);
+        EXPECT_EQ(media::encode(bytes),s);
+        EXPECT_THROW(media::decode(s,bytes.size()-1),Error);
+    }
+    EXPECT_THROW(media::inspect("not an image"),Error);
+    EXPECT_THROW(media::inspect("\xff\xd8\xff\xd9"),Error);
+    EXPECT_THROW(media::inspect("\x89PNG\r\n\x1a\n"),Error);
+}
+
+TEST(Media, JpegValidation) {
+    jpeg_compress_struct encoder{};
+    jpeg_error_mgr errors{};
+    encoder.err = jpeg_std_error(&errors);
+    jpeg_create_compress(&encoder);
+    unsigned char* output{};
+    unsigned long size{};
+    jpeg_mem_dest(&encoder,&output,&size);
+    encoder.image_width = 2;
+    encoder.image_height = 1;
+    encoder.input_components = 3;
+    encoder.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&encoder);
+    jpeg_start_compress(&encoder,TRUE);
+    unsigned char pixels[6]{255,0,0,0,255,0};
+    JSAMPROW row = pixels;
+    jpeg_write_scanlines(&encoder,&row,1);
+    jpeg_finish_compress(&encoder);
+    jpeg_destroy_compress(&encoder);
+    std::string jpeg(reinterpret_cast<char*>(output),size);
+    std::free(output);
+    auto info = media::inspect(jpeg);
+    EXPECT_EQ(info.width,2u);
+    EXPECT_EQ(info.height,1u);
+    EXPECT_EQ(info.extension,"jpg");
+    jpeg.pop_back();
+    EXPECT_THROW(media::inspect(jpeg),Error);
+}
+
+TEST_F(State, MediaOwnershipAndSnapshot) {
+    auto dir = std::filesystem::path(root)/"media";
+    media::initialize(dir);
+    {
+        media::Batch b(dir);
+        auto handle = b.write("fake",{"png",1,1});
+        EXPECT_EQ(b.read(0,4),"fake");
+        EXPECT_THROW(b.read(0,5),Error);
+        std::filesystem::create_symlink(dir/handle,dir/b.allocate("bin"));
+        EXPECT_THROW(b.read(1,4),Error);
+    }
+    EXPECT_TRUE(std::filesystem::is_empty(dir));
+    std::ofstream(dir/"other") << "keep";
+    std::ofstream(dir/(std::string(32,'a')+".bin")) << "stale";
+    media::initialize(dir);
+    EXPECT_TRUE(std::filesystem::exists(dir/"other"));
+    EXPECT_FALSE(std::filesystem::exists(dir/(std::string(32,'a')+".bin")));
+    Store db(path,self,start);
+    auto msg = sample();
+    msg.segments.push_back({Segment::Image,"temporary-handle",4});
+    auto saved = db.receive(msg,start);
+    EXPECT_EQ(sql("SELECT body FROM snapshot").find("temporary-handle"),std::string::npos);
+    auto copy = db.get(saved.id,start);
+    ASSERT_TRUE(copy);
+    EXPECT_EQ(copy->segments.back(),(Segment{Segment::Image,{}}));
+}
 
 TEST_F(State, Over5000MappingsAndAccountBoundRestart) {
     {
@@ -352,6 +428,16 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     EXPECT_EQ(cfg.token,"placeholder");
     EXPECT_EQ(cfg.heartbeat,30000);
     EXPECT_EQ(cfg.snapshots,7);
+    EXPECT_EQ(cfg.limits.image_ms,60000);
+    EXPECT_EQ(cfg.limits.image_bytes,8388608u);
+    j["limits"] = {{"imageTimeoutMs",9000},{"maxImageBytes",2048}};
+    EXPECT_EQ(load().limits.image_ms,9000);
+    EXPECT_EQ(load().limits.image_bytes,2048u);
+    j["limits"]["maxImageBytes"] = 0;
+    EXPECT_THROW(load(),std::exception);
+    j["limits"] = {{"imageTimeoutMs",300001}};
+    EXPECT_THROW(load(),std::exception);
+    j.erase("limits");
     EXPECT_FALSE(cfg.trial);
     EXPECT_FALSE(cfg.access);
     j["access"] = Json::object();

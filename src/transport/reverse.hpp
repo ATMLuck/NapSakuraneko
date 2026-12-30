@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/config.hpp"
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/ssl/context.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <deque>
@@ -16,7 +17,7 @@ class Wire;
 class Reverse {
 public:
     Reverse(boost::asio::io_context& io, const Config& cfg);
-    std::function<void(std::string)> on_frame;
+    std::function<boost::asio::awaitable<void>(std::string)> on_frame;
     std::function<std::string(bool)> meta;
     void online(bool value);
     void stop();

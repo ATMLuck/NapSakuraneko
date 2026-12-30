@@ -1,5 +1,6 @@
 'use strict'
 const { decimal, Messages } = require('./messages.cjs')
+const { imagePart,picture,exportImages,md5 } = require('./images.cjs')
 
 const { Members,uin,uidOf,label,contact,findMessage,quote,replyId,revocation,rejected,unknown } = require('./native.cjs')
 
@@ -18,8 +19,14 @@ function clientScope(rule) {
 function incomingParts(elements, group, account, uid, records) {
   if (!Array.isArray(elements) || !elements.length || elements.length > 1024) return
   const parts = []
-  let bytes = 0
+  let bytes = 0, images = 0
   for (const element of elements) {
+    if (element?.elementType === 2) {
+      const image = imagePart(element)
+      if (!image || ++images>9) return
+      parts.push(image)
+      continue
+    }
     if (element?.elementType === 7 && !parts.length) {
       const id = replyId(element,records)
       const sequence = decimal(element.replyElement?.replayMsgSeq)
@@ -51,6 +58,8 @@ function echoMatches(actual, expected) {
   return expected.every((e,i) => {
     const a = actual[i]
     if (a?.elementType !== e.elementType) return false
+    if (e.picElement) return md5(a.picElement) === md5(e.picElement) &&
+      decimal(a.picElement?.fileSize) === e.picElement.fileSize
     if (e.replyElement) {
       const r = a.replyElement
       return decimal(r?.replayMsgId) === e.replyElement.replayMsgId ||
@@ -67,14 +76,18 @@ function echoMatches(actual, expected) {
 }
 
 class ClientMessages extends Messages {
-  constructor(service, identity, uid, groupService) {
+  constructor(service, identity, uid, groupService, media='/run/napsakuraneko/media',
+              profile='/home/probe/.config/QQ') {
     super(service, identity)
     this.uid = uid
+    this.media = media
+    this.profile = profile
     this.members = new Members(groupService, uid)
     this.recalls = new Map()
     const members = typeof groupService?.getMemberInfo === 'function'
     const lookup = typeof service.getMsgsByMsgId === 'function'
     this.features = {'member.get':members,'mention.send':members,'reply.send':lookup,
+      'image.receive':lookup && typeof service.downloadRichMedia === 'function','image.send':this.canSend,
       'message.recall':lookup && typeof service.recallMsg === 'function'}
   }
 
@@ -92,6 +105,7 @@ class ClientMessages extends Messages {
     const segments = incomingParts(msg.elements, data.peer.kind === 'group', this.binding.account, this.uid(),msg.records)
     if (!segments || !uin(data.senderUin)) {
       if (msg.elements?.[0]?.replyElement) this.detail = 'reply_unparsed'
+      if (msg.elements?.[0]?.picElement) this.detail = 'image_invalid'
       return
     }
     this.members.observe(data.senderUin,msg.senderUid)
@@ -103,12 +117,13 @@ class ClientMessages extends Messages {
     const binding = this.binding
     if (!binding || this.identity() !== binding.account || !Number.isSafeInteger(timeoutMs) ||
         timeoutMs <= 100) return rejected()
-    const end = Date.now() + Math.min(timeoutMs - 100,12500)
+    const media = name === 'image.receive' || data?.segments?.some?.(p=>p?.kind==='image')
+    const end = Date.now() + Math.min(timeoutMs - 100,media ? 300000 : 12500)
     const valid = () => Date.now() < end && binding === this.binding && binding.account === this.identity()
     // Native queries can outlive their caller. Recheck this deadline before every mutation.
     let timer
     const timeout = new Promise(resolve => { timer = setTimeout(
-      ()=>resolve(name === 'member.get' ? rejected() : unknown()),end-Date.now()+25) })
+      ()=>resolve(['member.get','image.receive'].includes(name) ? rejected() : unknown()),end-Date.now()+25) })
     try {
       return await Promise.race([this.perform(name,data,binding.account,end,valid),timeout])
     } finally { clearTimeout(timer) }
@@ -124,6 +139,7 @@ class ClientMessages extends Messages {
     }
     if (!this.allowed(data.peer)) return rejected()
     this.detail = ''
+    if (name === 'image.receive' && this.features[name]) return exportImages(this,data,valid)
     if (name === 'message.send') return this.sendParts(data,account,end,valid)
     if (name === 'message.recall' && this.features[name]) return this.recall(data,account,end,valid)
     return rejected()
@@ -132,9 +148,17 @@ class ClientMessages extends Messages {
   async sendParts({peer,segments},account,end,valid) {
     if (!Array.isArray(segments) || !segments.length || segments.length > 1024) return rejected()
     const elements = []
-    let bytes = 0, sourceId
+    let bytes = 0, sourceId, images = 0
     for (const part of segments) {
       if (!valid()) return rejected()
+      if (part?.kind === 'image' && this.features['image.send']) {
+        this.detail = 'image_upload'
+        if (++images>9) return rejected()
+        const element = await picture(part,this.media).catch(()=>undefined)
+        if (!element) return rejected()
+        elements.push(element)
+        continue
+      }
       if (part?.kind === 'reply' && !elements.length && this.features['reply.send']) {
         sourceId = decimal(part.nativeId)
         if (!sourceId) return rejected()
@@ -165,13 +189,14 @@ class ClientMessages extends Messages {
       if (!t.atType && prev?.atType === 0) prev.content += t.content
       else if (t.content.length) elements.push({elementType:1,elementId:'',textElement:t})
     }
-    if (!bytes || !valid()) return rejected()
+    if ((!bytes && !images) || !valid()) return rejected()
     const matches = msg => {
       if (echoMatches(msg.elements,elements)) return true
-      this.detail = 'echo_mismatch'
+      this.detail = images ? 'image_echo' : 'echo_mismatch'
       return false
     }
     const result = await this.dispatch(peer,account,'',end,sourceId,{elements,matches})
+    if (result.outcome === 'confirmed') this.detail = ''
     if (result.outcome === 'unknown' && !this.detail) this.detail = 'send_unconfirmed'
     return result
   }

@@ -37,8 +37,8 @@ void Reverse::start() {
         enqueue(meta(false));
         pulse();
     };
-    wire_->received = [this, gen](std::string data) {
-        if (generation() == gen) on_frame(std::move(data));
+    wire_->received = [this, gen](std::string data) -> io::awaitable<void> {
+        if (generation() == gen) co_await on_frame(std::move(data));
     };
     wire_->failed = [this, gen](bool auth) {
         if (epoch_ == gen && wire_) lost(auth);

@@ -26,6 +26,11 @@ awaitable<void> Admin::handle(Connection socket) {
     timeout.arm(socket, 2s);
     auto packet = co_await read_frame(*socket);
     if (packet.size() != 1 || !packet.at("cmd").is_string()) co_return;
+    if (service_.web_enabled() && packet.at("cmd") != "status" && packet.at("cmd") != "doctor") {
+        Json denied{{"error","webui_required"}};
+        co_await write_frame(*socket,std::move(denied));
+        co_return;
+    }
     timeout.arm(socket, 7s);
     auto answer = co_await service_.manage(packet.at("cmd").get<std::string>());
     co_await write_frame(*socket, std::move(answer));

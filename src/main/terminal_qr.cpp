@@ -27,7 +27,7 @@ struct Capture {
 };
 } // namespace
 
-std::string terminal_qr(std::string_view encoded, int columns, int rows) {
+std::string terminal_qr(std::string_view encoded, int columns, int rows, bool plain) {
     Capture capture;
     try {
         if (!capture.load(media::decode(encoded,192*1024))) return {};
@@ -80,12 +80,12 @@ std::string terminal_qr(std::string_view encoded, int columns, int rows) {
         };
         std::string out;
         for (int y=-margin; y<n+margin; y+=2) {
-            out += "\033[30;107m";
+            if (!plain) out += "\033[30;107m";
             for (int x=-margin; x<n+margin; ++x) {
                 const bool upper=module(x,y), lower=module(x,y+1);
                 out += upper ? (lower ? "█" : "▀") : (lower ? "▄" : " ");
             }
-            out += "\033[0m\r\n";
+            out += plain ? "\n" : "\033[0m\r\n";
         }
         return out;
     }

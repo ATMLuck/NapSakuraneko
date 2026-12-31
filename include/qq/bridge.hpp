@@ -27,11 +27,16 @@ class Bridge {
         Json packet;
         std::string bytes;
         std::optional<Result> result;
+        bool quick_login{};
     };
     boost::asio::io_context& io_;
     Local::acceptor server_;
     boost::asio::steady_timer write_deadline_;
-    const std::string self_;
+    const std::string& self_;
+    const bool managed_;
+    bool resetting_{}, require_login_{}, login_seen_{}, binding_{};
+    std::string candidate_;
+    Json scope() const;
     const std::optional<Trial> trial_;
     const std::optional<Access> access_;
     std::string state_ = "disconnected", detail_, last_loss_, client_build_;
@@ -54,6 +59,10 @@ public:
     Bridge(boost::asio::io_context& io, const Config& config, const std::string& path);
     std::function<void(bool mismatch, std::string nickname)> changed;
     std::function<void(const Json&, bool recall)> incoming;
+    std::function<boost::asio::awaitable<void>(const std::string&)> bind_account;
+    void require_login(bool value) { require_login_ = value; }
+    bool begin_reset();
+    boost::asio::awaitable<void> finish_reset();
     void start();
     void stop();
     bool online() const { return online_; }

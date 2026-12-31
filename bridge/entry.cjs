@@ -15,7 +15,7 @@ let native, login, loginEvents, confirmedUin = '', messages, currentUin = ''
 let scope, report, notify, lost = '', revision = 0
 const clientMode = process.env.NS_QQ_CLIENT === '1'
 function client(binding, event) {
-  scope = clientScope(binding)
+  scope = binding?.pending === true && binding.account === '' ? {account:''} : clientScope(binding)
   report = event
 }
 function trial(binding, event) {
@@ -120,7 +120,7 @@ async function readStatus() {
   }
   if (currentUin !== uin) disable()
   if (!uin) return { state: 'unavailable', detail: 'identity_missing' }
-  if (scope && uin !== scope.account) {
+  if (scope?.account && uin !== scope.account) {
     disable()
     return { state: 'online', uin } // The core will close the mismatched session.
   }
@@ -141,6 +141,10 @@ async function readStatus() {
     if (link.state) {
       disable()
       return link
+    }
+    if (scope?.account === '') {
+      disable()
+      return {state:'online',uin,...link,pending:true}
     }
   }
   currentUin = uin
@@ -205,6 +209,7 @@ async function request(packet, event) {
           return {outcome:'confirmed'}
         }
       }
+      return {outcome:'unknown'}
     }
     return {outcome:'rejected'}
   }
@@ -245,5 +250,5 @@ function close() {
 const adapter = { status, request, close, observe(fn) { notify = fn } }
 if (clientMode) adapter.client = client
 else if (process.env.NS_QQ_TRIAL === '1') adapter.trial = trial
-app.whenReady().then(() => connect(version, adapter, () => app.quit()))
+app.whenReady().then(() => connect(version, adapter, reset => reset ? app.exit(75) : app.quit()))
 app.once('before-quit', close)

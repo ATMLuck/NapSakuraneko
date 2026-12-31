@@ -27,6 +27,11 @@ struct Access {
     }
     bool empty() const { return !all_private && !all_groups && users.empty() && groups.empty(); }
 };
+struct WebConfig {
+    bool enable{}, log_qr = true;
+    std::string listen = "0.0.0.0", public_url, static_dir = "/usr/share/napsakuraneko/webui";
+    int port = 6960, idle = 7200, lifetime = 43200;
+};
 struct Config {
     std::string self, database, token;
     Endpoint endpoint;
@@ -35,6 +40,7 @@ struct Config {
     int snapshots = 7, mappings = 30;
     std::optional<Trial> trial{};
     std::optional<Access> access{};
+    WebConfig web{};
 };
 Config load_config(const std::string& file);
 } // namespace ns

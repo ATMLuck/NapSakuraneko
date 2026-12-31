@@ -1,6 +1,8 @@
 #include "runtime/config.hpp"
 #include "onebot11/codec.hpp"
 #include <boost/url.hpp>
+#include <boost/asio/ip/address.hpp>
+#include <filesystem>
 #include <cstdlib>
 #include <algorithm>
 #include <fstream>
@@ -61,11 +63,12 @@ Endpoint::Endpoint(const std::string& url) {
 
 Config load_config(const std::string& file) {
     const auto j = ob::parse(read(file, 65536));
-    fields(j, {"configVersion","account","network","storage","limits","trial","access"});
-    check(setting(j, "configVersion", 0, 1, 1) == 1);
+    fields(j, {"configVersion","account","network","storage","limits","trial","access","webui"});
+    const auto version = setting(j, "configVersion", 0, 1, 2);
+    check(version && (version == 2 || !j.contains("webui")));
     fields(j.at("account"), {"expectedUin"});
     auto self = j.at("account").at("expectedUin").get<std::string>();
-    number(self);
+    if (version == 1 || !self.empty()) number(self);
     fields(j.at("network"), {"websocketClients"});
     const auto& clients = j.at("network").at("websocketClients");
     check(clients.is_array());
@@ -94,6 +97,35 @@ Config load_config(const std::string& file) {
     auto db = s.at("database").get<std::string>();
     check(db.starts_with('/') && db.find('\0') == db.npos);
     Config cfg{self, db, token, Endpoint(w.at("url")), {}};
+    if (version == 2) {
+        check(j.contains("access") && !j.contains("trial"));
+        const auto ui = j.value("webui",Json::object());
+        fields(ui, {"enable","listen","port","publicUrl","staticDir","sessionIdleSeconds","sessionMaxSeconds","logQrCode"});
+        auto& web = cfg.web;
+        web.enable = ui.value("enable",true);
+        web.log_qr = ui.value("logQrCode",true);
+        web.listen = ui.value("listen",web.listen);
+        check(web.listen.find_first_not_of(":.0123456789abcdefABCDEF") == std::string::npos);
+        (void)boost::asio::ip::make_address(web.listen);
+        web.port = setting(ui,"port",web.port,1,65535);
+        web.idle = setting(ui,"sessionIdleSeconds",web.idle,1,86400);
+        web.lifetime = setting(ui,"sessionMaxSeconds",web.lifetime,1,604800);
+        check(web.idle <= web.lifetime && (web.enable || !self.empty()));
+        web.static_dir = ui.value("staticDir",web.static_dir);
+        const std::filesystem::path dir(web.static_dir);
+        check(dir.is_absolute() && dir.lexically_normal() == dir && dir != "/" &&
+              web.static_dir.find('\0') == std::string::npos);
+        web.public_url = ui.value("publicUrl",std::string{});
+        if (!web.public_url.empty()) {
+            auto uri = boost::urls::parse_uri(web.public_url);
+            check(uri && (uri->scheme()=="https" || uri->scheme()=="http") &&
+                !uri->host().empty() && !uri->has_userinfo() && !uri->has_query() && !uri->has_fragment() &&
+                (uri->encoded_path().empty() || uri->encoded_path()=="/") &&
+                uri->encoded_host().find('%') == std::string_view::npos &&
+                (!uri->has_port() || uri->port_number()) && web.public_url.size() <= 512);
+            if (!web.public_url.ends_with('/')) web.public_url += '/';
+        }
+    }
     if (j.contains("access")) {
         check(!j.contains("trial"));
         const auto& a = j.at("access");
@@ -112,6 +144,7 @@ Config load_config(const std::string& file) {
         rule.login_only = mode == "login";
         check(mode == "file" || mode == "interactive" || rule.features || rule.images || rule.login_only);
         rule.validation = mode != "file";
+        if (rule.validation) check(!self.empty());
         if (rule.login_only) check(rule.empty());
         else if (rule.validation)
             check(!rule.all_private && !rule.all_groups && rule.users.size() == 1 && rule.groups.size() == 1);

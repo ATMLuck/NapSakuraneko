@@ -1,6 +1,7 @@
 #include "runtime/service.hpp"
 #include "runtime/admin.hpp"
 #include "main/cli.hpp"
+#include "webui/server.hpp"
 #include <boost/asio/signal_set.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -74,8 +75,18 @@ int main(int argc, char** argv) {
         boost::asio::io_context io(1);
         ns::Service service(io, cfg, store, path.string());
         ns::Admin admin(io, admin_path.string(), service);
+        std::optional<ns::web::Server> web;
+        if (cfg.web.enable) {
+            error = "WebUI startup failed. Check listen address, port, setup secret and administrator record.";
+            web.emplace(io,service,cfg.web,store.administrator());
+        }
         boost::asio::signal_set signals(io, SIGTERM, SIGINT);
-        signals.async_wait([&](auto, auto) { admin.stop(); service.stop(); });
+        signals.async_wait([&](auto, auto) {
+            if (web) web->stop();
+            admin.stop();
+            service.stop();
+        });
+        error = "Service runtime failure.";
         service.start();
         io.run();
         std::filesystem::remove(path);

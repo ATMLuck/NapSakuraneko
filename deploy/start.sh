@@ -43,7 +43,16 @@ for i in {1..50}; do
   sleep 0.1
 done
 "$program" status >/dev/null
-setsid dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-  /opt/QQ/qq --disable-gpu >/dev/null 2>&1 &
-desktop=$!
-wait -n "$core" "$desktop"
+while true; do
+  setsid dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+    /opt/QQ/qq --disable-gpu >/dev/null 2>&1 &
+  desktop=$!
+  rc=0
+  wait -n -p exited "$core" "$desktop" || rc=$?
+  # An authenticated unbind restarts only the QQ desktop, preserving the WebUI.
+  if [[ "$exited" != "$desktop" || "$rc" != 75 || "${NS_QQ_CLIENT:-}" != 1 ]]; then
+    exit "$rc"
+  fi
+  desktop=
+  kill -0 "$core" 2>/dev/null || exit 1
+done

@@ -17,7 +17,7 @@ function chunk(type,data) {
   }
   return Buffer.concat([u32(data.length),body,u32(~crc)])
 }
-function png(width=64,height=48,level=6) {
+function png(width=64,height=48,level=6,gray) {
   const header=Buffer.concat([u32(width),u32(height),Buffer.from([8,2,0,0,0])])
   const bytes=Buffer.alloc(height*(width*3+1))
   for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
@@ -25,6 +25,7 @@ function png(width=64,height=48,level=6) {
     bytes[at]=x
     bytes[at+1]=y
     bytes[at+2]=x^y
+    if (gray) bytes.fill(gray(x,y),at,at+3)
   }
   return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),
     chunk('IDAT',deflateSync(bytes,{level})),chunk('IEND',Buffer.alloc(0))])

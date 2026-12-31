@@ -26,7 +26,41 @@ void close(io::local::stream_protocol::socket& socket) {
 
 Bridge::Bridge(io::io_context& io, const Config& config, const std::string& path)
     : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self),
-      trial_(config.trial), access_(config.access) {}
+      managed_(config.web.enable), trial_(config.trial), access_(config.access) {}
+
+Json Bridge::scope() const {
+    if (self_.empty()) return {{"account",""},{"pending",true}};
+    return {{"account",self_},{"allowAllPrivate",access_->all_private},
+            {"allowAllGroups",access_->all_groups},{"privateUins",access_->users},{"groupUins",access_->groups}};
+}
+
+bool Bridge::begin_reset() {
+    if (binding_ || resetting_ || writing_ || !pending_.empty() ||
+        (socket_ && session_.empty())) return false;
+    resetting_ = true;
+    ++page_;
+    state_ = "resetting";
+    detail_.clear();
+    offline(true);
+    return true;
+}
+
+awaitable<void> Bridge::finish_reset() {
+    // Do not let queued reports from the old desktop rebind an empty database.
+    require_login_ = true;
+    auto old = socket_;
+    if (old && old->is_open()) {
+        const auto bytes = frame({{"v",1},{"kind","reset"},{"session",session_}});
+        write_deadline_.expires_after(2s);
+        write_deadline_.async_wait([old](auto ec){ if (!ec) close(*old); });
+        boost::system::error_code ec;
+        co_await io::async_write(*old,io::buffer(bytes),io::redirect_error(use_awaitable,ec));
+        write_deadline_.cancel();
+        close(*old);
+    }
+    state_ = "disconnected";
+    resetting_ = false;
+}
 
 bool Bridge::login_ready(std::string_view command) const {
     if (state_ != "login" || !socket_ || !socket_->is_open()) return false;
@@ -39,7 +73,8 @@ Json Bridge::status() const {
     auto age = last_report_ == Deadline{} ? -1 :
         duration_cast<milliseconds>(steady_clock::now()-last_report_).count();
     return {{"bridge",socket_ && socket_->is_open() && !session_.empty()},{"state",state_},{"detail",detail_},
-            {"online",online_},{"identity",online_ ? "matched" : state_ == "mismatch" ? "mismatch" : "unverified"},
+            {"online",online_},{"identity",online_ ? "matched" : state_ == "mismatch" ? "mismatch" :
+                                          self_.empty() ? "unbound" : "unverified"},
             {"qrReady",login_ready("login")},{"canContinue",login_ready("continue-login")},
             {"canRefresh",login_ready("refresh-login")},{"lastReportAgeMs",age},
             {"qqEpoch",epoch_},{"bridgeGeneration",connections_},{"qqDisconnects",losses_},
@@ -86,9 +121,11 @@ awaitable<void> Bridge::accept() {
         co_await server_.async_accept(*s, use_awaitable);
         ucred peer{};
         socklen_t size = sizeof(peer);
-        if (socket_ || getsockopt(s->native_handle(), SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+        if (socket_ || resetting_ || getsockopt(s->native_handle(), SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
             peer.uid != geteuid()) continue;
         socket_ = s;
+        login_seen_ = false;
+        candidate_.clear();
         session_.clear();
         capabilities_.clear();
         last_report_ = {};
@@ -96,6 +133,7 @@ awaitable<void> Bridge::accept() {
         client_build_.clear();
         seq_ = 0;
         io::co_spawn(io_, read(s), [this, s](std::exception_ptr) {
+            binding_ = false;
             close(*s);
             if (state_ != "mismatch") state_ = "disconnected";
             ++page_;
@@ -125,6 +163,8 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
         co_await io::async_read(*s, io::buffer(header), use_awaitable);
         std::string body(length(header), '\0');
         co_await io::async_read(*s, io::buffer(body), use_awaitable);
+        if (!s->is_open()) co_return;
+        if (resetting_) continue;
         const auto j = ob::parse(body);
         check(j.at("v") == 1);
         if (session_.empty()) {
@@ -144,11 +184,25 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
             session_ = nonce();
             Json reply{{"v",1},{"kind","welcome"},{"session",session_}};
             if (trial_) reply["trial"] = {{"account",self_},{"private",trial_->direct},{"group",trial_->group}};
-            if (access_) reply["access"] = {{"account",self_},{"allowAllPrivate",access_->all_private},
-                {"allowAllGroups",access_->all_groups},{"privateUins",access_->users},{"groupUins",access_->groups}};
+            if (access_) reply["access"] = scope();
             auto welcome = frame(reply);
+            binding_ = true;
             co_await io::async_write(*s, io::buffer(welcome), use_awaitable);
-        } else packet(j);
+            binding_ = false;
+        } else {
+            packet(j);
+            if (!candidate_.empty()) {
+                binding_ = true;
+                co_await bind_account(candidate_);
+                require_login_ = false;
+                candidate_.clear();
+                if (!s->is_open()) co_return;
+                // No subscriptions until the database transaction has committed.
+                const auto bytes = frame({{"v",1},{"kind","bound"},{"session",session_},{"access",scope()}});
+                co_await io::async_write(*s, io::buffer(bytes),use_awaitable);
+                binding_ = false;
+            }
+        }
     }
 }
 
@@ -160,9 +214,10 @@ void Bridge::packet(const Json& j) {
         auto& p = *it->second;
         if (!p.delivered || p.result || steady_clock::now() >= p.timer.expiry()) return;
         auto& outcome = j.at("outcome");
-        if (outcome == "confirmed" && j.contains("data") && j.at("data").is_object())
+        if (outcome == "confirmed" && j.contains("data") && j.at("data").is_object()) {
             p.result = Result{Error::Ok, j.at("data")};
-        else p.result = Result{outcome == "rejected" ? Error::Unsupported : Error::Uncertain, {}};
+            if (p.quick_login) login_seen_ = true;
+        } else p.result = Result{outcome == "rejected" ? Error::Unsupported : Error::Uncertain, {}};
         p.timer.cancel();
         return;
     }
@@ -191,16 +246,30 @@ void Bridge::packet(const Json& j) {
             state_ = data.at("state") == "login" ? "login" :
                      data.at("state") == "offline" ? "offline" :
                      data.at("state") == "starting" ? "starting" : "unavailable";
+            if (state_ == "login" && detail_=="qr_ready") login_seen_ = true;
             if (online_) offline();
             else if (network_down() && previous != detail_) changed(false,{});
             return;
         }
-        if (!data.contains("uin") || data.at("uin") != self_) {
+        if (self_.empty() && data.value("pending",false) && data.contains("uin") && msf_==1 &&
+            (!require_login_ || login_seen_)) {
+            const auto id = uin(data.at("uin"));
+            if (access_ && !access_->users.contains(id)) {
+                state_ = "starting";
+                detail_.clear();
+                // A final login result may still be in flight. Wait for the next
+                // report rather than interleaving bound with the request writer.
+                if (!writing_ && pending_.empty()) candidate_ = id;
+                return;
+            }
+        }
+        if (self_.empty() || !data.contains("uin") || data.at("uin") != self_) {
             state_ = "mismatch";
             offline(true);
-            close(*socket_);
+            if (!managed_) close(*socket_);
             return;
         }
+        if (data.value("pending",false)) return;
         if (access_) {
             for (auto cap : {"member.get","mention.send","reply.send","message.recall","image.send","image.receive"}) {
                 if (data.contains("features") && data.at("features").value(cap,false)) capabilities_.insert(cap);
@@ -223,7 +292,7 @@ awaitable<Result> Bridge::call(const std::string& id, const std::string& name, c
         !valid()) co_return Result{};
     Json packet{{"v",1},{"kind","request"},{"name",name},{"session",session_},{"id",id},{"data",data}};
     auto p = std::make_shared<Pending>(Pending{io::steady_timer(io_, end), std::move(valid), delivered,
-                                               std::move(packet), {}, {}});
+                                               std::move(packet), {}, {}, name=="session.continue"});
     check(pending_.emplace(id, p).second);
     queue_.push_back(p);
     write_next();

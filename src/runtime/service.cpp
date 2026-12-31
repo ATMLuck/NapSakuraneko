@@ -1,4 +1,5 @@
 #include "runtime/service.hpp"
+#include "runtime/worker.hpp"
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -15,16 +16,6 @@ using namespace std::chrono;
 using io::awaitable;
 using io::use_awaitable;
 namespace {
-template<class F>
-awaitable<std::invoke_result_t<F>> invoke_worker(F fn) {
-    co_return fn();
-}
-// co_spawn returns to the caller's executor. Each caller owns all referenced
-// values until completion. Workers never touch socket or queue state.
-template<class F>
-auto on_worker(io::thread_pool& worker, F fn) {
-    return io::co_spawn(worker, invoke_worker(std::move(fn)), use_awaitable);
-}
 Result failed(Error e) { return {e, nullptr}; }
 Result ok(Json data) { return {Error::Ok, std::move(data)}; }
 bool valid_route(const Peer& peer) {
@@ -58,8 +49,13 @@ bool image_test(const Message& msg, const Config& cfg) {
 Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epoch()).count(); }
 
 Service::Service(io::io_context& io, const Config& config, Store& store, const std::string& path)
-    : io_(io), cfg_(config), store_(store), media_dir_(std::filesystem::path(path).parent_path()/"media"),
-      bridge_(io, config, path), ws_(io, config), cleanup_(io) {
+    : io_(io), cfg_(config), locked_(!config.self.empty()), store_(store),
+      media_dir_(std::filesystem::path(path).parent_path()/"media"),
+      bridge_(io, cfg_, path), ws_(io, cfg_), cleanup_(io) {
+    cfg_.self = store_.account();
+    if (cfg_.access && cfg_.access->users.contains(cfg_.self)) throw std::runtime_error("invalid access");
+    bridge_.require_login(store_.require_login());
+    bridge_.bind_account = [this](const std::string& account){ return bind_account(account); };
     if (cfg_.access) media::initialize(media_dir_);
     bridge_.changed = [this](bool mismatch, std::string nickname) {
         if (mismatch || stopping_ || bridge_.network_down()) {
@@ -78,6 +74,33 @@ Service::Service(io::io_context& io, const Config& config, Store& store, const s
 }
 
 Service::~Service() { media_.join(); }
+
+awaitable<void> Service::bind_account(const std::string& account) {
+    if (!healthy_ || stopping_ || resetting_ || locked_) throw std::runtime_error("binding unavailable");
+    try {
+        co_await on_worker(db_,[&]{ store_.bind(account); });
+        cfg_.self = account;
+    } catch (...) { failure(); throw; }
+}
+
+awaitable<void> Service::save_admin(const Administrator& admin, bool create) {
+    co_await on_worker(db_,[&]{ store_.save_admin(admin,now(),create); });
+}
+
+awaitable<std::string> Service::unbind() {
+    if (locked_) co_return "account_locked";
+    if (cfg_.self.empty()) co_return "not_bound";
+    if (!healthy_ || stopping_ || resetting_ || items_ || login_busy_ || !bridge_.begin_reset())
+        co_return "busy";
+    resetting_ = true;
+    try {
+        co_await on_worker(db_,[this]{ store_.unbind(); });
+        cfg_.self.clear();
+        co_await bridge_.finish_reset();
+        resetting_ = false;
+    } catch (...) { failure(); throw; } // Stay fenced off until a clean restart.
+    co_return "";
+}
 
 std::shared_ptr<media::Batch> Service::batch() {
     // Keep the slot through the native acknowledgement, even if the WS
@@ -123,6 +146,7 @@ awaitable<Json> Service::manage(std::string cmd) {
             });
         }
         auto out = bridge_.status();
+        out["webuiEnabled"] = cfg_.web.enable;
         out.update({{"live",!stopping_},{"ready",state().good},{"wsGeneration",ws_.generation()},
                     {"wsState",ws_.state()},{"wsFailures",ws_.failures()},{"heartbeatsQueued",ws_.pulses()},
                     {"heartbeatsWritten",ws_.sent_beats()},{"lastHeartbeatAt",ws_.last_beat()},
@@ -185,6 +209,7 @@ awaitable<Json> Service::manage(std::string cmd) {
     auto result = co_await bridge_.call(id, name, data, steady_clock::now() + seconds(5),
                                        [this,page,&cmd] { return !stopping_ && page == bridge_.page() &&
                                                                  bridge_.login_ready(cmd); }, delivered);
+    if (result.error == Error::Uncertain && !qr) co_return Json{{"error","outcome_unknown"}};
     if (result.error != Error::Ok) co_return rejected;
     Json out{{"outcome","confirmed"}};
     if (qr) {
@@ -385,7 +410,8 @@ awaitable<void> Service::input(std::string frame) {
     const auto size = frame.size();
     ob::Request req;
     if (size > 65536) {
-        req = co_await on_worker(media_,[&]{ return ob::decode(frame,cfg_.self); });
+        const auto self = cfg_.self;
+        req = co_await on_worker(media_,[&]{ return ob::decode(frame,self); });
         if (gen != ws_.generation()) co_return;
         if (epoch != bridge_.epoch()) req.error = Error::Unavailable;
     } else req = ob::decode(frame,cfg_.self);

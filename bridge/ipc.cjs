@@ -32,6 +32,7 @@ function reader(handler) {
 function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') {
   const client = net.createConnection(path)
   let seq = 0, session, timer, working = 0, checking = false
+  let pending = false, reset = false
   function write(packet) {
     if (client.destroyed) return
     if (client.writableLength > limit) return client.destroy()
@@ -50,7 +51,8 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
     ++working
     let answer
     try { answer = await adapter.request(packet, event) }
-    catch { answer = { outcome: ['message.send','message.recall'].includes(packet.name) ? 'unknown' : 'rejected' } }
+    catch { answer = { outcome: ['message.send','message.recall','session.refresh','session.continue']
+      .includes(packet.name) ? 'unknown' : 'rejected' } }
     --working
     write({ kind: 'result', id: packet.id, data: {}, ...answer })
   }
@@ -60,6 +62,7 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
       if (adapter.client) {
         if (packet.trial) throw new Error()
         adapter.client(packet.access, event)
+        pending = packet.access?.pending === true
       } else if (packet.access) throw new Error()
       else if (adapter.trial) adapter.trial(packet.trial, event)
       else if (packet.trial) throw new Error()
@@ -67,6 +70,14 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
       timer = setInterval(report, 3000)
       adapter.observe?.(report)
       void report()
+    } else if (session && packet.session === session && adapter.client && packet.kind === 'bound' && pending) {
+      if (!packet.access?.account || packet.access.pending) throw new Error()
+      adapter.client(packet.access, event)
+      pending = false
+      void report()
+    } else if (session && packet.session === session && adapter.client && packet.kind === 'reset') {
+      reset = true
+      client.destroy()
     } else if (session && packet.session === session && packet.kind === 'request' &&
                typeof packet.id === 'string') {
       if (working >= (adapter.client ? 32 : adapter.trial ? 8 : 1))
@@ -84,7 +95,7 @@ function connect(build, adapter, stop, path = '/run/napsakuraneko/bridge.sock') 
   client.once('close', () => {
     clearInterval(timer)
     adapter.close()
-    stop()
+    stop(reset)
   })
   return client
 }

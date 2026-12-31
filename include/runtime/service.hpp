@@ -17,6 +17,13 @@ public:
     void start();
     void stop();
     boost::asio::awaitable<Json> manage(std::string cmd);
+    boost::asio::awaitable<void> save_admin(const Administrator& admin, bool create);
+    boost::asio::awaitable<std::string> unbind();
+    const std::string& account() const { return cfg_.self; }
+    bool locked() const { return locked_; }
+    bool web_enabled() const { return cfg_.web.enable; }
+    std::uint64_t login_page() const { return bridge_.page(); }
+    Json login_status() const { return bridge_.status(); }
 private:
     using Key = std::pair<Channel, std::string>;
     struct Job {
@@ -29,7 +36,8 @@ private:
     };
     using Task = std::shared_ptr<Job>;
     boost::asio::io_context& io_;
-    const Config& cfg_;
+    Config cfg_;
+    const bool locked_;
     Store& store_;
     boost::asio::thread_pool db_{1};
     boost::asio::thread_pool media_{2};
@@ -54,6 +62,8 @@ private:
     std::size_t reported_{}, duplicates_{}, confirmed_{}, unknown_{}, rejected_{};
     bool permitted(const Peer& peer) const;
     bool login_busy_{};
+    bool resetting_{};
+    boost::asio::awaitable<void> bind_account(const std::string& account);
 
     Status state() const;
     void schedule_cleanup();

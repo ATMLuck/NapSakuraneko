@@ -4,6 +4,7 @@
 #include "runtime/config.hpp"
 #include "runtime/trial.hpp"
 #include "storage/store.hpp"
+#include "webui/server.hpp"
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 #include <filesystem>
@@ -314,7 +315,8 @@ TEST_F(State, RecallUpgradeAndRecovery) {
         ASSERT_EQ(db.receive(sample(),start).id,1);
         ASSERT_EQ(db.receive(outgoing,start).id,2);
     }
-    sql("DROP INDEX recall_once; ALTER TABLE operation DROP COLUMN is_recall; PRAGMA user_version=1");
+    sql("DROP TABLE webui_admin; ALTER TABLE account_state DROP COLUMN require_login;"
+        "DROP INDEX recall_once; ALTER TABLE operation DROP COLUMN is_recall; PRAGMA user_version=1");
     {
         Store db(path,self,start);
         ASSERT_TRUE(db.get(2,start));
@@ -334,7 +336,7 @@ TEST_F(State, RecallUpgradeAndRecovery) {
         EXPECT_TRUE(db.get(1,start));
     }
     EXPECT_EQ(sql("SELECT state FROM operation WHERE id='b'"),"confirmed");
-    EXPECT_EQ(sql("PRAGMA user_version"),"2");
+    EXPECT_EQ(sql("PRAGMA user_version"),"3");
 }
 
 TEST_F(State, RollbackAndSelfEchoMerge) {
@@ -380,7 +382,7 @@ TEST_F(State, ExhaustionAndFutureSchemaFailClosed) {
         EXPECT_THROW(db.receive(sample("overflow"),start),std::runtime_error);
         EXPECT_EQ(sql("SELECT count(*) FROM message_map"),"1");
     }
-    sql("PRAGMA user_version=3");
+    sql("PRAGMA user_version=4");
     EXPECT_THROW(Store(path,self,start),std::runtime_error);
 }
 
@@ -420,10 +422,10 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     Json j = Json::parse(R"({"configVersion":1,"account":{"expectedUin":"10001"},"storage":{},
          "network":{"websocketClients":[{"enable":true,"name":"test","url":"wss://[::1]:6443/ws"}]}})");
     j["storage"]["database"] = path;
-    auto& w = j["network"]["websocketClients"][0];
-    w["tokenFile"] = token;
+    j["network"]["websocketClients"][0]["tokenFile"] = token;
     auto load = [&] { std::ofstream(config) << j; return load_config(config); };
     auto cfg = load();
+    EXPECT_FALSE(cfg.web.enable);
     EXPECT_EQ(cfg.endpoint.host,"::1");
     EXPECT_EQ(cfg.token,"placeholder");
     EXPECT_EQ(cfg.heartbeat,30000);
@@ -441,6 +443,26 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     EXPECT_FALSE(cfg.trial);
     EXPECT_FALSE(cfg.access);
     j["access"] = Json::object();
+    {
+        const auto original = j;
+        j["account"]["expectedUin"] = "";
+        EXPECT_THROW(load(),std::exception);
+        j["configVersion"] = 2;
+        EXPECT_TRUE(load().web.enable);
+        EXPECT_EQ(load().web.port,6960);
+        EXPECT_TRUE(load().web.log_qr);
+        for (auto invalid : {R"({"enable":false})",R"({"port":0})",R"({"port":65536})",
+                R"({"publicUrl":"https://host/?secret"})",R"({"publicUrl":"https://user@host"})",
+                R"({"listen":"localhost"})",R"({"staticDir":"../"})",R"({"logQrCode":"true"})",
+                R"({"sessionIdleSeconds":60,"sessionMaxSeconds":50})",R"({"user":"admin"})"}) {
+            j["webui"] = Json::parse(invalid);
+            EXPECT_THROW(load(),std::exception) << invalid;
+        }
+        j["webui"] = {{"publicUrl","https://example.invalid"},{"logQrCode",false}};
+        EXPECT_EQ(load().web.public_url,"https://example.invalid/");
+        EXPECT_FALSE(load().web.log_qr);
+        j = original;
+    }
     auto locked = load();
     ASSERT_TRUE(locked.access);
     EXPECT_TRUE(locked.access->empty());
@@ -489,6 +511,7 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     for (const auto* u : {"http://host/ws","ws://host","ws://x@y/ws","ws://host/ws?token=foo",
                           "wss://host:99999/ws","ws://host/ws#fragment"})
         EXPECT_THROW((void)Endpoint(u),std::exception);
+    auto& w = j["network"]["websocketClients"][0];
     for (auto key : {"token","reportSelfMessage","debug","unexpected"}) {
         w[key] = true;
         EXPECT_THROW(load(),std::exception);
@@ -505,6 +528,102 @@ TEST_F(State, ConfigLimitsSecretsAndEndpoint) {
     j["storage"].erase("mappingRetentionDays");
     std::ofstream(token) << "bad token";
     EXPECT_THROW(load(),std::exception);
+}
+
+TEST_F(State, WebUIUpgradeBindingAndAtomicReset) {
+    {
+        Store db(path,self,start);
+        auto msg = sample();
+        msg.sequence="4";
+        db.receive(msg,start);
+        db.prepare("work",group,start);
+        EXPECT_THROW(db.unbind(),std::runtime_error);
+    }
+    sql("DROP TABLE webui_admin; ALTER TABLE account_state DROP COLUMN require_login; PRAGMA user_version=2");
+    const auto admin = web::derive("admin",web::random_hex(16));
+    {
+        Store db(path,"",start);
+        EXPECT_EQ(db.account(),self);
+        EXPECT_TRUE(db.get(1,start));
+        EXPECT_FALSE(db.administrator());
+        db.save_admin(admin,start,true);
+        EXPECT_THROW(db.save_admin(admin,start,true),std::runtime_error);
+        EXPECT_THROW(db.bind("90001"),std::runtime_error);
+        sql("CREATE TRIGGER reject_reset BEFORE UPDATE ON account_state BEGIN SELECT RAISE(ABORT,'rollback'); END");
+        EXPECT_THROW(db.unbind(),std::runtime_error);
+        EXPECT_TRUE(db.get(1,start));
+        sql("DROP TRIGGER reject_reset");
+        db.unbind();
+        EXPECT_TRUE(db.account().empty());
+        EXPECT_FALSE(db.get(1,start));
+        EXPECT_THROW(db.receive(sample(),start),std::runtime_error);
+    }
+    for (auto table : {"operation","native_sequence","snapshot","message_map"})
+        EXPECT_EQ(sql((std::string("SELECT COUNT(*) FROM ")+table).c_str()),"0");
+    EXPECT_EQ(sql("PRAGMA user_version"),"3");
+    EXPECT_EQ(sql("SELECT typeof(salt)||length(password_hash) FROM webui_admin"),"blob32");
+    {
+        Store db(path,"",start);
+        EXPECT_TRUE(db.require_login());
+        EXPECT_EQ(db.administrator()->hash,admin.hash);
+        db.bind("90001");
+        EXPECT_GT(db.receive(sample(),start).id,1);
+    }
+    Store reopened(path,"",start);
+    EXPECT_EQ(reopened.account(),"90001");
+    EXPECT_FALSE(reopened.require_login());
+    EXPECT_THROW(Store(path,self,start),std::runtime_error);
+}
+
+TEST(WebUI, KdfAndErasure) {
+    std::string password = web::random_hex(16);
+    const auto a = web::derive("a_B-9",password), b = web::derive("a_B-9",password);
+    EXPECT_NE(a.salt,b.salt);
+    EXPECT_NE(a.hash,b.hash);
+    EXPECT_TRUE(web::verify(a,password));
+    EXPECT_FALSE(web::verify(a,"wrong"));
+    EXPECT_FALSE(web::valid_username("a b"));
+    EXPECT_FALSE(web::valid_password("一二三四五六七八九"));
+    EXPECT_TRUE(web::valid_password("一二三四五六七八九十"));
+    const auto length = password.size();
+    web::wipe(password);
+    EXPECT_TRUE(password.empty());
+    EXPECT_GE(password.capacity(),length);
+}
+
+TEST(WebUI, SessionsAndBackoff) {
+    using namespace std::chrono_literals;
+    const auto start_time = web::Clock::now();
+    web::Sessions sessions(10,15);
+    const auto first = sessions.issue(start_time);
+    EXPECT_EQ(first.size(),64u);
+    EXPECT_EQ(sessions.csrf(first,start_time+8s).size(),64u);
+    EXPECT_TRUE(sessions.csrf(first,start_time+15s).empty());
+    const auto next = sessions.issue(start_time);
+    EXPECT_TRUE(sessions.csrf(next,start_time+10s).empty());
+    const auto oldest = sessions.issue(start_time);
+    for (int i=0;i<8;++i) sessions.issue(start_time+1s);
+    EXPECT_TRUE(sessions.csrf(oldest,start_time+2s).empty());
+    web::Attempts attempts;
+    for (int i=0;i<5;++i) attempts.failed("one",start_time);
+    EXPECT_EQ(attempts.retry_after("two",start_time),30);
+    EXPECT_EQ(attempts.retry_after("one",start_time+30s),0);
+    attempts.failed("one",start_time+30s);
+    EXPECT_EQ(attempts.retry_after("two",start_time+30s),60);
+    attempts.succeeded("two");
+    EXPECT_EQ(attempts.retry_after("one",start_time+30s),60);
+    EXPECT_EQ(attempts.retry_after("two",start_time+30s),0);
+}
+
+TEST_F(State, WebUIStaticContainment) {
+    std::ofstream(root+"/index.html") << "spa";
+    std::filesystem::create_symlink("/etc/passwd",root+"/unsafe.js");
+    std::filesystem::create_directory_symlink("/tmp",root+"/link");
+    EXPECT_EQ(web::static_file(root,"/view/console").body,"spa");
+    EXPECT_EQ(web::static_file(root,"/unsafe.js").code,404);
+    EXPECT_EQ(web::static_file(root,"/link/index.html").code,404);
+    for (auto path_name : {"/../x.js","/%2e%2e/x.js","//x.js","/x\\a","/.hidden"})
+        EXPECT_EQ(web::static_file(root,path_name).code,400);
 }
 } // namespace
 } // namespace ns

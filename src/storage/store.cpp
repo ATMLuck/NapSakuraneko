@@ -1,6 +1,8 @@
 #include "storage/store.hpp"
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
+#include <cstring>
+#include <sys/stat.h>
 #include <limits>
 #include <utility>
 
@@ -36,6 +38,9 @@ struct Transaction {
 class Statement {
     sqlite3_stmt* stmt_{};
     void bind(int index, Seconds n) { require(sqlite3_bind_int64(stmt_, index, n) == SQLITE_OK); }
+    void bind(int index, const KeyBytes& bytes) {
+        require(sqlite3_bind_blob64(stmt_,index,bytes.data(),bytes.size(),SQLITE_TRANSIENT) == SQLITE_OK);
+    }
     void bind(int index, std::string_view s) {
         require(sqlite3_bind_text64(stmt_, index, s.data(), s.size(), SQLITE_TRANSIENT, SQLITE_UTF8) == SQLITE_OK);
     }
@@ -54,6 +59,13 @@ public:
         return rc == SQLITE_ROW;
     }
     Seconds integer(int i = 0) { return sqlite3_column_int64(stmt_, i); }
+    KeyBytes key(int i) {
+        KeyBytes bytes{};
+        require(sqlite3_column_type(stmt_,i)==SQLITE_BLOB &&
+                sqlite3_column_bytes(stmt_,i)==static_cast<int>(bytes.size()));
+        std::memcpy(bytes.data(),sqlite3_column_blob(stmt_,i),bytes.size());
+        return bytes;
+    }
     std::string text(int i) {
         auto p = sqlite3_column_text(stmt_, i);
         require(p != nullptr);
@@ -95,8 +107,9 @@ std::string snapshot(const Message& msg) {
 
 Store::Store(const std::string& file, std::string account, Seconds now, int snapshots, int mappings)
     : db_(open_db(file), sqlite3_close_v2), self_(std::move(account)),
-      snapshot_ttl_(86400LL * snapshots), map_ttl_(86400LL * mappings) {
-    number(self_);
+      locked_(!self_.empty()), snapshot_ttl_(86400LL * snapshots), map_ttl_(86400LL * mappings) {
+    if (locked_) number(self_);
+    if (file != ":memory:") require(::chmod(file.c_str(),0600)==0);
     require(snapshots > 0 && snapshots <= mappings);
     auto db = db_.get();
     require(sqlite3_busy_timeout(db, 1000) == SQLITE_OK);
@@ -106,7 +119,7 @@ Store::Store(const std::string& file, std::string account, Seconds now, int snap
     int revision;
     {
         Statement version(db, "PRAGMA user_version");
-        require(version.row() && version.integer() >= 0 && version.integer() <= 2);
+        require(version.row() && version.integer() >= 0 && version.integer() <= 3);
         revision = static_cast<int>(version.integer());
     }
     if (revision == 0) {
@@ -118,8 +131,28 @@ Store::Store(const std::string& file, std::string account, Seconds now, int snap
                     "CREATE UNIQUE INDEX recall_once ON operation(short_id) "
                     "WHERE is_recall=1 AND state<>'rejected'; PRAGMA user_version=2");
     }
-    Statement identity(db, "SELECT account FROM account_state WHERE singleton=1");
-    require(identity.row() && identity.text(0) == self_);
+    if (revision < 3) {
+        execute(db, "ALTER TABLE account_state ADD COLUMN require_login INTEGER NOT NULL DEFAULT 0;"
+                    "CREATE TABLE webui_admin(id INTEGER PRIMARY KEY CHECK(id=1),"
+                    "username TEXT NOT NULL,kdf TEXT NOT NULL,params TEXT NOT NULL,"
+                    "salt BLOB NOT NULL CHECK(length(salt)=32),"
+                    "password_hash BLOB NOT NULL CHECK(length(password_hash)=32),updated_at INTEGER NOT NULL);"
+                    "PRAGMA user_version=3");
+    }
+    {
+        Statement identity(db, "SELECT account,require_login FROM account_state WHERE singleton=1");
+        require(identity.row());
+        const auto stored = identity.text(0);
+        require_login_ = identity.integer(1) != 0;
+        if (!stored.empty()) {
+            number(stored);
+            require(!locked_ || stored == self_);
+            self_ = stored;
+        } else if (locked_) {
+            Statement(db,"UPDATE account_state SET account=?,require_login=0").row(self_);
+            require_login_ = false;
+        }
+    }
     execute(db, "CREATE INDEX IF NOT EXISTS private_incoming ON message_map(peer,id DESC) "
                 "WHERE kind=0 AND outgoing=0 AND recalled=0 AND native_peer<>''");
     execute(db, "CREATE TABLE IF NOT EXISTS native_sequence("
@@ -135,6 +168,50 @@ Store::Store(const std::string& file, std::string account, Seconds now, int snap
     purge(now);
 }
 Store::~Store() = default;
+
+void Store::bind(std::string account) {
+    number(account);
+    require(!locked_ && self_.empty());
+    auto db = db_.get();
+    Transaction tx(db);
+    Statement(db,"UPDATE account_state SET account=?,require_login=0 WHERE singleton=1 AND account=''").row(account);
+    require(sqlite3_changes(db)==1);
+    tx.commit();
+    self_ = std::move(account);
+    require_login_ = false;
+}
+
+void Store::unbind() {
+    require(!locked_ && !self_.empty());
+    auto db = db_.get();
+    Transaction tx(db);
+    execute(db,"DELETE FROM operation; DELETE FROM native_sequence; DELETE FROM snapshot; DELETE FROM message_map");
+    // Do not recycle short IDs. A delayed reference must never select another account's message.
+    Statement(db,"UPDATE account_state SET account='',require_login=1 WHERE singleton=1 AND account=?").row(self_);
+    require(sqlite3_changes(db)==1);
+    tx.commit();
+    self_.clear();
+    require_login_ = true;
+}
+
+namespace {
+constexpr auto parameters = R"({"n":32768,"r":8,"p":1})";
+}
+std::optional<Administrator> Store::administrator() {
+    Statement q(db_.get(),"SELECT username,salt,password_hash,kdf,params FROM webui_admin WHERE id=1");
+    if (!q.row()) return {};
+    require(q.text(3)=="scrypt-v1" && q.text(4)==parameters);
+    return Administrator{q.text(0),q.key(1),q.key(2)};
+}
+void Store::save_admin(const Administrator& admin, Seconds now, bool create) {
+    auto db = db_.get();
+    Transaction tx(db);
+    Statement(db,create ? "INSERT INTO webui_admin VALUES(1,?,'scrypt-v1',?,?,?,?)" :
+        "UPDATE webui_admin SET username=?,params=?,salt=?,password_hash=?,updated_at=? WHERE id=1")
+        .row(admin.username,parameters,admin.salt,admin.hash,now);
+    require(sqlite3_changes(db)==1);
+    tx.commit();
+}
 
 void Store::purge(Seconds now) {
     auto db = db_.get();
@@ -177,6 +254,7 @@ std::optional<Mapping> Store::quoted(const Message& msg, Seconds now) {
 }
 
 Saved Store::insert(const Message& msg, Seconds now, bool recalled) {
+    require(!self_.empty());
     auto db = db_.get();
     const auto& p = msg.peer;
     number(p.uin);
@@ -257,6 +335,7 @@ bool Store::prepare_recall(const std::string& op, MessageId id, Seconds now) {
 }
 
 void Store::prepare(const std::string& op, const Peer& peer, Seconds now) {
+    require(!self_.empty());
     Statement(db_.get(), "INSERT INTO operation(id,kind,peer,state,updated) VALUES(?,?,?,'prepared',?)")
         .row(op, peer.group(), peer.uin, now);
 }

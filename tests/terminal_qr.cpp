@@ -49,5 +49,12 @@ TEST(Login, OnlyBoundedCompleteFinderPatternsFitTheTerminal) {
     EXPECT_TRUE(terminal_qr("not a picture",80,32).empty());
     EXPECT_TRUE(terminal_qr("YWJj",80,32).empty());
 }
+TEST(WebUI, PlainLogUsesOnlyCompactMarks) {
+    auto text = terminal_qr(marks(false,true),80,30,true);
+    EXPECT_EQ(std::count(text.begin(),text.end(),'\n'),23);
+    EXPECT_EQ(text.find_first_of("\r\033"),text.npos);
+    EXPECT_NE(text.find("█"),text.npos);
+    EXPECT_TRUE(terminal_qr(marks(true),80,30,true).empty());
+}
 } // namespace
 } // namespace ns

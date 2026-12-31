@@ -1,7 +1,8 @@
-# Excluded workspace docs, temporary files, and agent collaboration rules
+# Excluded workspace docs, temporary files, local dev notes, and agent collaboration rules
 docs/
 .temp/
 AGENTS.md
+LOCAL_DEV.md
 
 # Frontend build outputs and dependencies
 webui/node_modules/

@@ -1,0 +1,98 @@
+/* 晴空樱蓝 · 昼/夜双主题设计令牌（延续 ssh-luck.atmluck.top 视觉语言） */
+:root {
+  --font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  /* 晴空日间 (Day) */
+  --ink: #142e57;
+  --copy: #354e71;
+  --muted: #627692;
+  --blue: #146fdd;
+  --bright: #1687fa;
+  --aqua: #37c4fe;
+  --sky: #e7f5ff;
+  --paper: #f3f9ff;
+  --panel: #ffffff;
+  --panel-elevated: #ffffff;
+  --line: #dceaf8;
+  --line-strong: #c2dcf5;
+  --bar: rgb(255 255 255 / 92%);
+  --shade: 0 10px 36px rgb(33 96 161 / 8%);
+  --shade-hover: 0 16px 36px rgb(29 112 203 / 15%);
+  --mist-rgb: 248 252 255;
+
+  /* 四色 + 语义点缀 */
+  --accent-amber: #f7a42b;
+  --accent-purple: #9376f4;
+  --accent-sky: #2694fc;
+  --accent-sakura: #f3759c;
+  --accent-mint: #11b79c;
+
+  --ok: #0e9f84;
+  --ok-soft: #e6faf5;
+  --warn: #d97706;
+  --warn-soft: #fff6e5;
+  --danger: #e13b67;
+  --danger-soft: #fff0f5;
+  --info: #146fdd;
+  --info-soft: #e7f5ff;
+
+  --btn-grad: linear-gradient(115deg, #168df9, #2469ed);
+  --btn-shadow: 0 8px 20px rgb(26 119 247 / 23%);
+  --btn-shadow-hover: 0 11px 24px rgb(26 119 247 / 36%);
+  --title-grad: linear-gradient(115deg, #2180fc 12%, #07b6f7 98%);
+  --airmail-stripe: repeating-linear-gradient(
+    -55deg,
+    #5ab4ff 0 16px,
+    transparent 16px 30px,
+    #ff9ebe 30px 46px,
+    transparent 46px 60px
+  );
+
+  --content-max: 1220px;
+  --header-height: 72px;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 28px;
+}
+
+:root[data-theme='night'] {
+  --ink: #ebf5ff;
+  --copy: #c5d5ec;
+  --muted: #96aecf;
+  --blue: #75c3ff;
+  --bright: #53b8ff;
+  --aqua: #43dfef;
+  --sky: #18375e;
+  --paper: #0b1933;
+  --panel: #101f3c;
+  --panel-elevated: #14274a;
+  --line: #253f64;
+  --line-strong: #345685;
+  --bar: rgb(12 27 53 / 92%);
+  --shade: 0 12px 36px rgb(1 8 25 / 32%);
+  --shade-hover: 0 18px 40px rgb(2 10 30 / 48%);
+  --mist-rgb: 9 23 53;
+
+  --ok: #34d3b4;
+  --ok-soft: rgb(17 183 156 / 16%);
+  --warn: #fbbf24;
+  --warn-soft: rgb(247 164 43 / 16%);
+  --danger: #fb7199;
+  --danger-soft: rgb(243 117 156 / 18%);
+  --info: #75c3ff;
+  --info-soft: rgb(38 148 252 / 18%);
+
+  --btn-grad: linear-gradient(115deg, #2794ff, #386ff5);
+  --btn-shadow: 0 8px 22px rgb(12 96 220 / 36%);
+  --btn-shadow-hover: 0 12px 26px rgb(34 128 255 / 45%);
+  --title-grad: linear-gradient(115deg, #66acff, #54eeff);
+  --airmail-stripe: repeating-linear-gradient(
+    -55deg,
+    #4ba8ff 0 16px,
+    transparent 16px 30px,
+    #ff86af 30px 46px,
+    transparent 46px 60px
+  );
+}

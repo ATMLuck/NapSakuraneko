@@ -1,4 +1,4 @@
-# Opt-in E2 overlay. Use config/server.example.json as a template.
+# Publish the WebUI bundled in the live image. Use config/server.example.json as a template.
 # Logs can contain both the initial setup code and the one-time QQ sign-in QR.
 services:
   client:

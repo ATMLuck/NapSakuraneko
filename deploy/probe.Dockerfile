@@ -1,4 +1,5 @@
 ARG BASE=ubuntu:24.04
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 FROM ${BASE} AS platform
 ARG APT_MIRROR
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
@@ -43,6 +44,21 @@ COPY bridge bridge
 RUN cmake --preset linux-debug -DPROBE_SYSTEM_DEPS=ON && \
     cmake --build --preset linux-debug && ctest --preset linux-debug --output-on-failure
 
+FROM ${NODE_IMAGE} AS webui-build
+WORKDIR /ui
+COPY webui/package.json webui/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY webui/index.html webui/tsconfig*.json webui/vite.config.ts webui/vitest.config.ts ./
+COPY webui/public/ public/
+COPY webui/src/ src/
+RUN npm test && npm run build
+
+# Isolated browser tests use a synthetic IPC peer. No QQ client or real profile.
+FROM build AS webui-test
+COPY --from=webui-build /ui/dist/ /usr/share/napsakuraneko/webui/
+USER 11001:11001
+ENTRYPOINT ["node", "tests/webui_browser.cjs", "/work/build/linux-debug/napsakuraneko"]
+
 FROM platform AS service
 RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 libpng16-16t64 libjpeg-turbo8 && \
     useradd -M -u 11001 -s /usr/sbin/nologin core && \
@@ -70,6 +86,7 @@ COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
 USER probe
 
 FROM desktop-core AS live
+COPY --from=webui-build /ui/dist/ /usr/share/napsakuraneko/webui/
 ENV NS_QQ_CLIENT=1
 
 FROM desktop-core AS trial

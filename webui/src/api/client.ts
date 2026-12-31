@@ -1,0 +1,186 @@
+import type {
+  ApiRoutes,
+  AuthState,
+  ChangePasswordBody,
+  Doctor,
+  ErrorCode,
+  Health,
+  LoginAction,
+  LoginBody,
+  LoginPanel,
+  SetupBody,
+  Status,
+  UnbindBody,
+  UnbindResult,
+} from './types'
+import { ApiRequestError, isAbortError } from './errors'
+
+export type ApiPath = keyof ApiRoutes
+
+export type ApiRequestOptions<P extends ApiPath> = {
+  signal?: AbortSignal
+} & (ApiRoutes[P] extends { body: infer B } ? { body: B } : { body?: never }) &
+  (ApiRoutes[P]['csrf'] extends true ? { csrf: string } : { csrf?: never })
+
+const KNOWN_ERROR_CODES = new Set<string>([
+  'invalid_request',
+  'invalid_path',
+  'invalid_credentials_format',
+  'unauthorized',
+  'forbidden_origin',
+  'csrf',
+  'invalid_credentials',
+  'already_initialized',
+  'account_locked',
+  'not_found',
+  'method_not_allowed',
+  'setup_required',
+  'busy',
+  'qr_unavailable',
+  'login_unavailable',
+  'not_bound',
+  'binding_changed',
+  'too_large',
+  'json_required',
+  'rate_limited',
+  'unavailable',
+  'outcome_unknown',
+])
+
+function parseRetryAfter(headerValue: string | null): number | null {
+  if (!headerValue) return null
+  const trimmed = headerValue.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const seconds = Number.parseInt(trimmed, 10)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Fail closed on proxy error objects returned as HTTP 200. Check the fields
+// driving routing, sensitive actions and the nested objects read by templates.
+function validResponse(path: ApiPath, data: Record<string, unknown>): boolean {
+  if (path === '/healthz') return typeof data.live === 'boolean'
+  if (path.startsWith('/api/v1/auth/')) {
+    if (typeof data.initialized !== 'boolean' || typeof data.authenticated !== 'boolean' ||
+        typeof data.username !== 'string' || typeof data.csrfToken !== 'string') return false
+    if (path.endsWith('/setup') || path.endsWith('/login')) {
+      if (!data.authenticated) return false
+    } else if (!path.endsWith('/state') && data.authenticated) return false
+    return data.authenticated
+      ? data.initialized && !!data.username && /^[a-f0-9]{64}$/.test(data.csrfToken)
+      : !data.username && !data.csrfToken
+  }
+  if (path === '/api/v1/qq/unbind') return data.boundUin === '' && data.accountLocked === false
+  if (path.endsWith('/refresh') || path.endsWith('/continue')) return data.outcome === 'confirmed'
+  if (typeof data.state !== 'string' || typeof data.detail !== 'string' ||
+      typeof data.canRefresh !== 'boolean' || typeof data.canContinue !== 'boolean' ||
+      typeof data.qrReady !== 'boolean') return false
+  if (path.endsWith('/qr')) return !data.qrReady || (typeof data.pngDataUrl === 'string' &&
+    data.pngDataUrl.startsWith('data:image/png;base64,'))
+  if (!record(data.access) || !record(data.work) || !record(data.messages) || !record(data.capabilities) ||
+      typeof data.online !== 'boolean' || typeof data.ready !== 'boolean' ||
+      typeof data.identity !== 'string') return false
+  if (path.endsWith('/status')) return typeof data.accountLocked === 'boolean' &&
+    typeof data.boundUin === 'string' && /^\d*$/.test(data.boundUin)
+  return Array.isArray(data.missingCapabilities) && record(data.recalls) && record(data.images) &&
+    record(data.directories) && record(data.directories.runtime) && record(data.directories.state)
+}
+
+export async function apiRequest<P extends ApiPath>(
+  path: P,
+  options: ApiRequestOptions<P>
+): Promise<ApiRoutes[P]['response']> {
+  const { body, csrf, signal } = options as {
+    body?: unknown
+    csrf?: string
+    signal?: AbortSignal
+  }
+  const isPost = body !== undefined
+  const headers = new Headers()
+  if (isPost) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (csrf !== undefined) {
+    headers.set('X-NS-CSRF', csrf)
+  }
+
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const timer = setTimeout(cancel, 16000)
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
+  let res: Response
+  let payload: unknown = null
+  try {
+    res = await fetch(path, {
+      method: isPost ? 'POST' : 'GET',
+      headers,
+      credentials: 'same-origin',
+      mode: 'same-origin',
+      redirect: 'error',
+      body: isPost ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    const type = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+    if (type === 'application/json') payload = await res.json()
+  } catch (error: unknown) {
+    if (signal?.aborted || (isAbortError(error) && !controller.signal.aborted)) throw error
+    if (error instanceof SyntaxError) throw new ApiRequestError(0, 'unexpected_response', null)
+    throw new ApiRequestError(0, 'network_error', null)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+
+  if (!res.ok || !record(payload) || !validResponse(path, payload)) {
+    const rawCode = record(payload) && typeof payload.error === 'string' ? payload.error : null
+    const code: ErrorCode | 'unexpected_response' =
+      rawCode && KNOWN_ERROR_CODES.has(rawCode) ? (rawCode as ErrorCode) : 'unexpected_response'
+    throw new ApiRequestError(res.status, code, parseRetryAfter(res.headers.get('Retry-After')))
+  }
+
+  return payload as ApiRoutes[P]['response']
+}
+
+export const api = {
+  getHealth(signal?: AbortSignal): Promise<Health> {
+    return apiRequest('/healthz', { signal })
+  },
+  getAuthState(signal?: AbortSignal): Promise<AuthState> {
+    return apiRequest('/api/v1/auth/state', { signal })
+  },
+  setupAdmin(body: SetupBody): Promise<AuthState> {
+    return apiRequest('/api/v1/auth/setup', { body })
+  },
+  loginAdmin(body: LoginBody): Promise<AuthState> {
+    return apiRequest('/api/v1/auth/login', { body })
+  },
+  logoutAdmin(csrf: string): Promise<AuthState> {
+    return apiRequest('/api/v1/auth/logout', { body: {}, csrf })
+  },
+  changeAdminPassword(body: ChangePasswordBody, csrf: string): Promise<AuthState> {
+    return apiRequest('/api/v1/auth/password', { body, csrf })
+  },
+  getStatus(signal?: AbortSignal): Promise<Status> {
+    return apiRequest('/api/v1/status', { signal })
+  },
+  getDoctor(signal?: AbortSignal): Promise<Doctor> {
+    return apiRequest('/api/v1/doctor', { signal })
+  },
+  getLoginPanel(signal?: AbortSignal): Promise<LoginPanel> {
+    return apiRequest('/api/v1/qq/login/qr', { signal })
+  },
+  refreshLoginQr(csrf: string): Promise<LoginAction> {
+    return apiRequest('/api/v1/qq/login/refresh', { body: {}, csrf })
+  },
+  continueLogin(csrf: string): Promise<LoginAction> {
+    return apiRequest('/api/v1/qq/login/continue', { body: {}, csrf })
+  },
+  unbindAccount(body: UnbindBody, csrf: string): Promise<UnbindResult> {
+    return apiRequest('/api/v1/qq/unbind', { body, csrf })
+  },
+}

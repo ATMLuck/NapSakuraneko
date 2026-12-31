@@ -3,6 +3,10 @@ docs/
 .temp/
 AGENTS.md
 
+# Frontend build outputs and dependencies
+webui/node_modules/
+webui/dist/
+
 # Local user-specific CMake presets (avoid committing local absolute paths)
 CMakeUserPresets.json
 

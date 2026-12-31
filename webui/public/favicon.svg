@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#37c4fe" />
+      <stop offset="100%" stop-color="#1687fa" />
+    </linearGradient>
+  </defs>
+  <path d="M14 28L11 11c0-1.6 1.8-2.6 3.1-1.7l11.4 7.7c4.2-1.2 8.8-1.2 13 0l11.4-7.7c1.3-.9 3.1.1 3.1 1.7l-3 17c2.6 3.4 4 7.6 4 12.1C54 51.6 44.3 58 32 58S10 51.6 10 40.1c0-4.5 1.4-8.7 4-12.1z" fill="url(#sky)"/>
+  <path d="M17.2 26.2L15.4 15.2l7.7 5.2c-2.3 1.5-4.3 3.5-5.9 5.8zM46.8 26.2l1.8-11-7.7 5.2c2.3 1.5 4.3 3.5 5.9 5.8z" fill="#ff9ebe"/>
+  <ellipse cx="32" cy="40.5" rx="17.5" ry="13.5" fill="#ffffff"/>
+  <circle cx="24.5" cy="39" r="3" fill="#142e57"/>
+  <circle cx="39.5" cy="39" r="3" fill="#142e57"/>
+  <circle cx="23.5" cy="37.8" r="1.1" fill="#37c4fe"/>
+  <circle cx="38.5" cy="37.8" r="1.1" fill="#37c4fe"/>
+  <path d="M28.4 43.2c1.2 1.4 2.4 1.6 3.6.3 1.2 1.3 2.4 1.1 3.6-.3" stroke="#142e57" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="19.5" cy="43" rx="2.6" ry="1.4" fill="#ff9ebe" opacity="0.75"/>
+  <ellipse cx="44.5" cy="43" rx="2.6" ry="1.4" fill="#ff9ebe" opacity="0.75"/>
+</svg>

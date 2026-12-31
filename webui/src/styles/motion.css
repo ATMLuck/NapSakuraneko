@@ -1,0 +1,119 @@
+/* 轻量克制微动效：落樱花瓣、星芒、脉冲灯、入场动画与圆形主题过渡 */
+@keyframes arriveUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulseRing {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes floatGentle {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes petalFall {
+  0% {
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.72;
+  }
+  88% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(var(--drift, 48px), 106vh, 0) rotate(260deg);
+    opacity: 0;
+  }
+}
+
+@keyframes twinkleStar {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes spinSoft {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-motion='on'] .arrive {
+  animation: arriveUp 0.45s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+:root[data-motion='on'] .arrive-delay-1 {
+  animation-delay: 0.06s;
+}
+
+:root[data-motion='on'] .arrive-delay-2 {
+  animation-delay: 0.12s;
+}
+
+:root[data-motion='on'] .arrive-delay-3 {
+  animation-delay: 0.18s;
+}
+
+:root[data-motion='on'] .status-dot.is-pulsing {
+  animation: pulseRing 2.2s infinite;
+}
+
+:root[data-motion='on'] .chibi-float {
+  animation: floatGentle 4.6s ease-in-out infinite;
+}
+
+.spin {
+  animation: spinSoft 0.85s linear infinite;
+}
+
+/* 圆形 View Transition 昼夜切换 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrive,
+  .status-dot.is-pulsing,
+  .chibi-float {
+    animation: none !important;
+  }
+}

@@ -14,3 +14,21 @@
 !deploy/*.sh
 !deploy/*.Dockerfile
 !deploy/*.txt
+
+# Only production inputs and unit tests. Keep local tooling, secrets and builds out.
+!webui/
+webui/**
+!webui/package.json
+!webui/package-lock.json
+!webui/index.html
+!webui/tsconfig*.json
+!webui/vite.config.ts
+!webui/vitest.config.ts
+!webui/public/favicon.svg
+!webui/src/**/*.ts
+!webui/src/**/*.vue
+!webui/src/**/*.css
+!webui/src/assets/*.webp
+webui/node_modules/
+webui/dist/
+webui/scripts/

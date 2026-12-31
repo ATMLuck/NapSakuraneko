@@ -33,6 +33,8 @@ private:
         std::size_t size, reservation;
         boost::asio::steady_timer timer;
         bool delivered{}, done{};
+        bool readback{}, clock_skew{};
+        std::string unknown_reason = "unclassified";
     };
     using Task = std::shared_ptr<Job>;
     boost::asio::io_context& io_;
@@ -60,6 +62,9 @@ private:
     TrialRoute& route(const Peer& peer) { return peer.group() ? group_ : direct_; }
     std::size_t members_{}, member_failures_{};
     std::size_t reported_{}, duplicates_{}, confirmed_{}, unknown_{}, rejected_{};
+    std::size_t readbacks_{}, skewed_{};
+    std::int64_t max_send_ms_{};
+    std::string last_unknown_;
     bool permitted(const Peer& peer) const;
     bool login_busy_{};
     bool resetting_{};

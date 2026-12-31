@@ -76,6 +76,8 @@ if(BUILD_TESTING)
   find_program(NODE node)
   if(NODE)
     add_test(NAME bridge.contract COMMAND "${NODE}" "${CMAKE_SOURCE_DIR}/tests/bridge.cjs")
+    add_test(NAME bridge.receipts COMMAND "${NODE}" "${CMAKE_SOURCE_DIR}/tests/receipts.cjs")
+    set_tests_properties(bridge.receipts PROPERTIES TIMEOUT 10)
     add_test(NAME ipc.integration COMMAND "${NODE}" "${CMAKE_SOURCE_DIR}/tests/ipc.cjs" "$<TARGET_FILE:qq-probe>")
     set_tests_properties(ipc.integration PROPERTIES TIMEOUT 20)
     execute_process(COMMAND "${NODE}" -e "require('ws')" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/tests"

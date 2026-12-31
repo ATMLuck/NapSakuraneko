@@ -336,6 +336,7 @@ const server = http.createServer(async (req, res) => {
         incomingReplies: 14,
         unresolvedReplies: 1,
         snapshotHits: 29,
+        sendReceipts: { readback: 1, clockSkew: 0, maxSendMs: 820, lastUnknown: '' },
         images: { reported: 12, confirmed: 9, failed: 0, pending: 0 },
       })
     }

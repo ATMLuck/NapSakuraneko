@@ -172,6 +172,19 @@ describe('QqLoginPanel and DoctorPanel', () => {
     expect(wrap.text()).not.toContain('QQ 资料卷目录 (profile)')
     expect(wrap.text()).toContain('image.send')
     expect(wrap.text()).toContain('message.recall')
+    expect(wrap.text()).not.toContain('发送回执')
+  })
+
+  it('shows receipt diagnostics and only displays known labels for unknown sends', async () => {
+    const sendReceipts = { readback: 1, clockSkew: 2, maxSendMs: 13200, lastUnknown: 'echo_pending' } as const
+    const wrap = mount(DoctorPanel, {
+      props: { doctor: makeDoctor({ sendReceipts }), loading: false, error: null, lastUpdatedAt: null },
+    })
+    expect(wrap.text()).toContain('13200 ms')
+    expect(wrap.text()).toContain('未见发送完成')
+    await wrap.setProps({ doctor: makeDoctor({ sendReceipts: { ...sendReceipts, lastUnknown: 'arbitrary' as never } }) })
+    expect(wrap.text()).toContain('未能分类')
+    expect(wrap.text()).not.toContain('arbitrary')
   })
 
   it('discards stale QR response after clearQrImage and aborts unbind when boundUin changes', async () => {

@@ -13,7 +13,7 @@ const tmpfs = ':uid=11001,gid=11001,mode=0700,size=16m'
 const fixture = spawn('docker', ['run', '--rm', '-i', '--name', name, '--read-only',
   '--cap-drop=ALL', '--security-opt=no-new-privileges', '--log-driver=none',
   '--tmpfs', '/tmp'+tmpfs, '--tmpfs', '/run/secrets'+tmpfs,
-  '-p', '127.0.0.1::6960', 'napsakuraneko/webui-test:e3'], {stdio:['pipe','pipe','inherit']})
+  '-p', '127.0.0.1::6960', 'napsakuraneko/webui-test:0.8.0'], {stdio:['pipe','pipe','inherit']})
 const exited = once(fixture,'exit')
 const lines = createInterface({input:fixture.stdout})[Symbol.asyncIterator]()
 async function send(command) {
@@ -139,6 +139,7 @@ try {
     stage('diagnostics, password change and login')
     await button('Doctor 诊断').click()
     await visible('目录所有权与权限体检')
+    await visible('发送回执')
     await fits()
     const reads=doctorReads
     await page.waitForResponse(r=>r.url().endsWith('/doctor') && r.ok())

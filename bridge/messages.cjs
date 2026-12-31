@@ -86,23 +86,51 @@ class Messages {
       const nativeId = decimal(msg.msgId)
       if (nativeId && this.onRecall?.(msg,peer,nativeId)) continue
       const time = Number(msg.msgTime)
-      if (!senderUin || !nativeId || !Number.isSafeInteger(time) ||
-          time < this.since || time > Date.now()/1000 + 30) continue
+      if (!senderUin || !nativeId) continue
       if (senderUin === this.binding.account) {
         const p = this.pending.get(peerKey(peer))
-        if (!p?.unique || peer.kind !== p.peer.kind || peer.nativePeerId !== p.peer.nativePeerId ||
-            time < p.since || msg.sendStatus !== 2 ||
-            (decimal(msg.msgUniqueId) !== p.unique && nativeId !== p.unique) || nativeId === p.sourceId ||
-            (p.matches ? !p.matches(msg) : textOf(msg) !== p.text)) continue
-        p.echo = nativeId
-        p.sequence = decimal(msg.msgSeq)
-        p.time = time
-        this.confirm(p)
+        if (p) this.observeSend(p,msg,peer,nativeId,time,false)
       } else if (incoming) {
+        if (!Number.isSafeInteger(time) || time < this.since || time > Date.now()/1000 + 30) continue
         if (peer.kind === 'private' && senderUin !== peer.targetUin) continue
         this.receive(msg, {senderUin, nativeId, time, peer})
       }
     }
+  }
+
+  observeSend(p,msg,peer,nativeId,time,readback) {
+    if (!p.unique || p.echo || !p.live() || !peer || peer.kind !== p.peer.kind ||
+        peer.targetUin !== p.peer.targetUin || peer.nativePeerId !== p.peer.nativePeerId ||
+        decimal(msg.senderUin) !== p.account || !nativeId || nativeId === p.sourceId) return
+    const unique = decimal(msg.msgUniqueId)
+    if (unique !== p.unique && nativeId !== p.unique) return
+    // QQ timestamps are whole seconds from a different clock. Allow bounded
+    // skew only for a current, uniquely correlated client send, never inbox.
+    const skew = time < p.since
+    if ((skew || readback) && unique && unique !== p.unique) return
+    if (!Number.isSafeInteger(time) || time <= 0 || time > Date.now()/1000 + 30 ||
+        (skew && (!p.matches || time < p.since - 30))) {
+      p.reason = 'echo_invalid_time'
+      return
+    }
+    if (msg.sendStatus !== 2) {
+      p.reason = 'echo_pending'
+      if (!readback && msg.sendStatus === 1 && unique === p.unique) {
+        p.candidate = nativeId
+        this.confirm(p)
+      }
+      return
+    }
+    if (p.matches ? !p.matches(msg) : textOf(msg) !== p.text) {
+      p.reason = 'echo_mismatch'
+      return
+    }
+    p.echo = nativeId
+    p.sequence = decimal(msg.msgSeq)
+    p.time = time
+    p.clockSkew = skew
+    p.readback = readback
+    this.confirm(p)
   }
 
   receive(msg, data) {
@@ -124,10 +152,24 @@ class Messages {
   }
 
   confirm(p) {
-    if (p.accepted && p.echo) p.finish({ outcome: 'confirmed', data: {
+    if (!p.accepted || !p.live()) return
+    if (p.echo) return p.finish({ outcome: 'confirmed', data: {
       nativeId: p.echo, selfEcho: true, nativePeerId: p.peer.nativePeerId,
+      ...(p.readback ? {readback:true} : {}), ...(p.clockSkew ? {clockSkew:true} : {}),
       peer: p.peer, senderUin: p.account, time: p.time, ...(p.sequence ? {sequence:p.sequence} : {})
     } })
+    if (!p.candidate || !p.lookup || p.poll || p.end-Date.now() <= 500) return
+    // Exactly one read-only check. A missing, stale or ambiguous record
+    // cannot replace the normal callback and must never trigger a resend.
+    p.poll = setTimeout(async()=>{
+      if (!p.live()) return
+      const id = p.candidate
+      try {
+        const msg = await p.lookup(id)
+        if (msg && p.live() && p.candidate === id && decimal(msg.msgId) === id)
+          this.observeSend(p,msg,route(msg),id,Number(msg.msgTime),true)
+      } catch {} // Keep listening until the original deadline.
+    },500)
   }
 
   async send(data, timeoutMs = 15000) {
@@ -161,25 +203,29 @@ class Messages {
     return new Promise(resolve => {
       const finish = result => {
         clearTimeout(timer)
+        clearTimeout(p.poll)
         if (this.pending.get(key) === p) this.pending.delete(key)
         resolve(result)
       }
-      const p = { account, peer, text, sourceId, matches:structured?.matches, finish, since: Math.floor(Date.now()/1000) }
-      const abort = () => finish({ outcome: p.unique ? 'unknown' : 'rejected' })
-      const timer = setTimeout(abort, end - Date.now())
+      const p = { account, peer, text, sourceId, matches:structured?.matches, lookup:structured?.lookup,
+        finish, end, since: Math.floor(Date.now()/1000),
+        live: () => this.pending.get(key) === p && this.binding === binding &&
+          this.identity() === account && Date.now() < end }
+      const abort = reason => finish(!p.unique ? {outcome:'rejected'} : {outcome:'unknown',
+        reason:reason || (!p.accepted ? 'native_pending' : p.reason || 'echo_missing')})
+      const timer = setTimeout(()=>abort(), end - Date.now())
       this.pending.set(key, p)
       const issue = async () => {
         try {
           const unique = decimal(await this.service.generateMsgUniqueId(chatType, Date.now().toString()))
-          if (this.pending.get(key) !== p || this.binding !== binding || !unique ||
-              this.identity() !== account || Date.now() >= end) return abort()
+          if (!unique || !p.live()) return abort()
           p.unique = unique
           const ret = await this.service.sendMsg(unique, contact, elements, new Map())
           if (this.pending.get(key) !== p) return
-          if (ret?.result !== 0) return abort()
+          if (ret?.result !== 0) return abort('native_error')
           p.accepted = true
           this.confirm(p)
-        } catch { abort() }
+        } catch { abort('native_error') }
       }
       void issue()
     })

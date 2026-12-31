@@ -217,7 +217,15 @@ void Bridge::packet(const Json& j) {
         if (outcome == "confirmed" && j.contains("data") && j.at("data").is_object()) {
             p.result = Result{Error::Ok, j.at("data")};
             if (p.quick_login) login_seen_ = true;
-        } else p.result = Result{outcome == "rejected" ? Error::Unsupported : Error::Uncertain, {}};
+        } else {
+            p.result = Result{outcome == "rejected" ? Error::Unsupported : Error::Uncertain, {}};
+            if (outcome == "unknown" && j.contains("reason")) {
+                for (auto label : {"native_pending", "native_error", "echo_missing", "echo_pending",
+                                   "echo_mismatch", "echo_invalid_time"}) {
+                    if (j.at("reason") == label) p.result->data = {{"reason",label}};
+                }
+            }
+        }
         p.timer.cancel();
         return;
     }
@@ -316,6 +324,12 @@ void Bridge::write_next() {
         }
         try {
             p->packet["timeoutMs"] = left;
+            if (access_ && p->packet.at("name") == "message.send") {
+                // Both ends run on the same host. Retain the steady timer as
+                // authoritative and also bound time spent in transit/preflight.
+                p->packet["deadlineUnixMs"] =
+                    duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() + left;
+            }
             p->bytes = frame(p->packet);
             p->packet = nullptr;
         } catch (const std::invalid_argument&) {

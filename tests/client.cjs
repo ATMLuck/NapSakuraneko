@@ -87,8 +87,20 @@ async function run() {
     assert.equal(app.sent.at(-1).content,'one two')
     await check(send(group,[{type:'at',data:{qq:'90555'}}],true),1200)
     assert.equal((await check(action('get_msg',{message_id:reply.message_id}))).group_id,Number(group))
+    // Full WS -> C++ -> IPC -> fake QQ -> SQLite -> WS; a readback is
+    // evidence for the original operation, not a new event or a second send.
+    const recovered=await check(send(user,'pending-row'))
+    assert.equal((await check(action('get_msg',{message_id:recovered.message_id}))).message[0].data.text,'pending-row')
+    assert.equal(app.sent.filter(s=>s.content==='pending-row').length,1)
+    await check(send(group,'clock-skew',true))
+    const receipt=(await app.cli('doctor')).sendReceipts
+    assert.equal(receipt.readback,1)
+    assert.equal(receipt.clockSkew,1)
+    assert(receipt.maxSendMs>=500)
+    assert.equal(receipt.lastUnknown,'')
     await check(send(user,'lost'),1204)
     assert.equal((await app.cli('status')).messages.unknown,1)
+    assert.equal((await app.cli('doctor')).sendReceipts.lastUnknown,'echo_missing')
     socket.terminate()
     await until(()=>connections===2,'reconnection')
     const after=await check(send(user,'[CQ:at,qq=all]'))
@@ -249,6 +261,7 @@ async function run() {
     await check(send(group,'new request',true))
     assert.deepEqual(app.sent.map(s=>s.content),['hold','new request'])
     assert.equal((await app.cli('doctor')).messages.unknown,1)
+    assert.equal((await app.cli('doctor')).sendReceipts.lastUnknown,'unclassified')
   } finally {
     await app?.close()
     server.close()

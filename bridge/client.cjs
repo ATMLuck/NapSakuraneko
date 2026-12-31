@@ -113,12 +113,22 @@ class ClientMessages extends Messages {
       card:data.peer.kind === 'group' ? label(msg.sendMemberName) : ''})
   }
 
-  async request({name,data,timeoutMs}) {
+  async request({name,data,timeoutMs,deadlineUnixMs}) {
     const binding = this.binding
     if (!binding || this.identity() !== binding.account || !Number.isSafeInteger(timeoutMs) ||
         timeoutMs <= 100) return rejected()
     const media = name === 'image.receive' || data?.segments?.some?.(p=>p?.kind==='image')
-    const end = Date.now() + Math.min(timeoutMs - 100,media ? 300000 : 12500)
+    // The core has already charged queueing and preparation to this budget.
+    // Don't start a fresh timeout after IPC and the asynchronous status check.
+    const now = Date.now()
+    const send = name === 'message.send'
+    const limit = send || media ? 300000 : 12500
+    let end = now + Math.min(timeoutMs - 100, limit)
+    if (send && deadlineUnixMs !== undefined) {
+      if (!Number.isSafeInteger(deadlineUnixMs)) return rejected()
+      end = Math.min(end,deadlineUnixMs - 100)
+      if (end <= now) return rejected()
+    }
     const valid = () => Date.now() < end && binding === this.binding && binding.account === this.identity()
     // Native queries can outlive their caller. Recheck this deadline before every mutation.
     let timer
@@ -195,7 +205,13 @@ class ClientMessages extends Messages {
       this.detail = images ? 'image_echo' : 'echo_mismatch'
       return false
     }
-    const result = await this.dispatch(peer,account,'',end,sourceId,{elements,matches})
+    // An add-send callback may identify the outgoing row before QQ publishes
+    // a terminal update. Only read that exact row, never search by content.
+    const lookup = typeof this.service.getMsgsByMsgId === 'function' ? async id => {
+      const msg = await findMessage(this.service,peer,id)
+      if (msg && !revocation(msg)) return msg
+    } : undefined
+    const result = await this.dispatch(peer,account,'',end,sourceId,{elements,matches,lookup})
     if (result.outcome === 'confirmed') this.detail = ''
     if (result.outcome === 'unknown' && !this.detail) this.detail = 'send_unconfirmed'
     return result

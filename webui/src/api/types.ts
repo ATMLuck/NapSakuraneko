@@ -1,4 +1,4 @@
-// NapSakuraneko WebUI HTTP v1 · E2 · 3522bdb
+// NapSakuraneko WebUI HTTP v1 · E4
 // 与 docs/webui-api.d.ts 保持完全同步，仅描述传输格式，不执行运行时存储。
 
 export type Health = {
@@ -164,7 +164,16 @@ export type Images = {
   pending: number
 }
 
+export type SendReceipts = {
+  readback: number
+  clockSkew: number
+  maxSendMs: number
+  lastUnknown: '' | 'native_pending' | 'native_error' | 'echo_missing' | 'echo_pending'
+    | 'echo_mismatch' | 'echo_invalid_time' | 'unclassified'
+}
+
 export type Doctor = Snapshot & {
+  sendReceipts?: SendReceipts
   version: string
   directories: Directories
   missingCapabilities: string[]

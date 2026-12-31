@@ -200,7 +200,9 @@ async function main() {
     await until(()=>frames.some(f=>f.meta_event_type==='lifecycle'),'online connect')
     assert.equal(identities[0],self)
     assert.equal(String(frames[0].self_id),self)
-    assert(!JSON.stringify(await get('doctor')).includes(self))
+    const doctor = await get('doctor')
+    assert(!JSON.stringify(doctor).includes(self))
+    assert.deepEqual(doctor.sendReceipts,{readback:0,clockSkew:0,maxSendMs:0,lastUnknown:''})
     assert(!JSON.stringify(await get('status')).includes('png'))
     const previous=cookie
     await stop()

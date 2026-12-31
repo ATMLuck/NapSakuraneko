@@ -190,6 +190,8 @@ awaitable<Json> Service::manage(std::string cmd) {
             out["incomingReplies"] = quotes_;
             out["unresolvedReplies"] = unresolved_;
             out["snapshotHits"] = queries_;
+            out["sendReceipts"] = {{"readback",readbacks_},{"clockSkew",skewed_},
+                                   {"maxSendMs",max_send_ms_},{"lastUnknown",last_unknown_}};
             out["images"] = {{"reported",image_events_},{"confirmed",image_sent_},
                              {"failed",image_failed_},{"pending",image_pending_}};
         }
@@ -496,9 +498,19 @@ void Service::complete(Job& job, Error error, Json data) {
     }
     if (cmd.action == Action::Send) {
         if (images(cmd.segments) && error == Error::Ok) ++image_sent_;
-        if (error == Error::Ok) ++confirmed_;
-        else if (error == Error::Uncertain) ++unknown_;
-        else ++rejected_;
+        if (error == Error::Ok) {
+            ++confirmed_;
+            if (job.readback) ++readbacks_;
+            if (job.clock_skew) ++skewed_;
+            if (!images(cmd.segments)) {
+                const auto start = job.timer.expiry() - milliseconds(cfg_.limits.send_ms);
+                const auto elapsed = duration_cast<milliseconds>(steady_clock::now()-start).count();
+                max_send_ms_ = std::max<std::int64_t>(max_send_ms_, elapsed);
+            }
+        } else if (error == Error::Uncertain) {
+            ++unknown_;
+            last_unknown_ = job.unknown_reason;
+        } else ++rejected_;
     }
     if (cfg_.trial && cmd.action == Action::Send)
         route(cmd.peer).outcome = error == Error::Ok ? "confirmed" :
@@ -646,6 +658,9 @@ awaitable<Result> Service::send(Job& job) {
     if (active(job)) co_await on_worker(db_, [&] { store_.dispatch(op, now()); });
     const std::string name = "message.send";
     auto result = co_await bridge_.call(op, name, data, job.timer.expiry(), [&] { return active(job); }, job.delivered);
+    // The bridge parser only retains known reason codes, never native errors.
+    if (result.error == Error::Uncertain && result.data.contains("reason"))
+        job.unknown_reason = result.data.at("reason").get<std::string>();
     Message msg{cmd.peer, {}, now(), {cfg_.self, nickname_, {}, {}}, {}};
     for (auto& part : cmd.segments) {
         if (part.kind == Segment::Image) msg.segments.push_back({Segment::Image,{}});
@@ -654,6 +669,8 @@ awaitable<Result> Service::send(Job& job) {
     if (result.error == Error::Ok) {
         try {
             const auto& ack = result.data;
+            job.readback = ack.value("readback",false);
+            job.clock_skew = ack.value("clockSkew",false);
             msg.native_id = ack.at("nativeId").get<std::string>();
             if (msg.native_id.empty() || msg.native_id.size() > 256 ||
                 (cfg_.access && (!ack.value("selfEcho",false) || ack.at("nativePeerId") != destination.native ||

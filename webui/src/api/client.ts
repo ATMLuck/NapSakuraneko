@@ -85,6 +85,11 @@ function validResponse(path: ApiPath, data: Record<string, unknown>): boolean {
       typeof data.identity !== 'string') return false
   if (path.endsWith('/status')) return typeof data.accountLocked === 'boolean' &&
     typeof data.boundUin === 'string' && /^\d*$/.test(data.boundUin)
+  const receipts = data.sendReceipts
+  if (receipts !== undefined && (!record(receipts) ||
+      ![receipts.readback, receipts.clockSkew, receipts.maxSendMs].every(
+        value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
+      typeof receipts.lastUnknown !== 'string')) return false
   return Array.isArray(data.missingCapabilities) && record(data.recalls) && record(data.images) &&
     record(data.directories) && record(data.directories.runtime) && record(data.directories.state)
 }

@@ -67,6 +67,8 @@ async function start(binary,dir,url,rule=access,tokenFile=dir+'/token',setup='fi
         return {result:0}
       }
       if (content==='hold') setTimeout(finish,250)
+      else if (content==='pending-row') callbacks.onAddSendMsg({...echo,sendStatus:1})
+      else if (content==='clock-skew') callbacks.onMsgInfoListUpdate([{...echo,msgTime:String(Number(echo.msgTime)-2)}])
       else if (content!=='lost') finish()
       return {result:0}
     },

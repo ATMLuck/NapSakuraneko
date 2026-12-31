@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import BrandIcon from './BrandIcon.vue'
-import type { DirectoryCheck, Doctor } from '../api/types'
+import type { DirectoryCheck, Doctor, SendReceipts } from '../api/types'
+
+const receiptLabels: Record<SendReceipts['lastUnknown'], string> = {
+  '': '无',
+  native_pending: '原生调用未返回',
+  native_error: '原生调用异常',
+  echo_missing: '未见匹配回流',
+  echo_pending: '未见发送完成',
+  echo_mismatch: '回流内容不符',
+  echo_invalid_time: '回流时间异常',
+  unclassified: '未能分类',
+}
 
 const props = defineProps<{
   doctor: Doctor | null
@@ -198,8 +209,17 @@ const formattedTime = computed(() => {
         </div>
       </article>
 
-      <!-- 专项业务统计：撤回 / 引用 / 图片 / 成员 -->
       <div class="biz-grid">
+        <article v-if="doctor.sendReceipts" class="surface-card biz-card">
+          <h3>发送回执</h3>
+          <div class="biz-kv">
+            <div><span>非图片最长确认</span><strong class="mono">{{ doctor.sendReceipts.maxSendMs }} ms</strong></div>
+            <div><span>回查确认</span><strong class="mono">{{ doctor.sendReceipts.readback }}</strong></div>
+            <div><span>时间偏差确认</span><strong class="mono">{{ doctor.sendReceipts.clockSkew }}</strong></div>
+            <div><span>最近一次未知</span><strong>{{ Object.hasOwn(receiptLabels, doctor.sendReceipts.lastUnknown)
+              ? receiptLabels[doctor.sendReceipts.lastUnknown] : '未能分类' }}</strong></div>
+          </div>
+        </article>
         <article class="surface-card biz-card">
           <h3>撤回统计 (recalls)</h3>
           <div class="biz-kv">
@@ -437,7 +457,7 @@ const formattedTime = computed(() => {
 
 .biz-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
   gap: 14px;
 }
 

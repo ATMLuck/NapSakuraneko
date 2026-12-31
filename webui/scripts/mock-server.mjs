@@ -325,7 +325,7 @@ const server = http.createServer(async (req, res) => {
       const { boundUin: _u, accountLocked: _l, ...snap } = makeBaseStatus()
       return sendJson(res, 200, {
         ...snap,
-        version: '0.8.0-e3',
+        version: '0.8.0',
         directories: {
           runtime: { owned: true, private: true, accessible: true },
           state: { owned: true, private: true, accessible: true },

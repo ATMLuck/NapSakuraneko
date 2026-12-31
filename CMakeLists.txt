@@ -14,7 +14,7 @@ if(NOT PROBE_SYSTEM_DEPS)
   endif()
 endif()
 
-project(NapSakuraneko VERSION 0.7.0 LANGUAGES CXX)
+project(NapSakuraneko VERSION 0.8.0 LANGUAGES CXX)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "Use Linux, WSL2 or the development container")
 endif()

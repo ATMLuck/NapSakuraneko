@@ -1,0 +1,94 @@
+# Stage E4 server deployment Compose file (client + optional paired AstrBot).
+# Default topology connects `client` to an existing external AstrBot network.
+# Pass `--profile pair` to launch a dedicated AstrBot service alongside `client`.
+# For authorized temporary validation rounds, layer `-f compose.client.test.yaml` last.
+services:
+  client:
+    container_name: ${COMPOSE_PROJECT_NAME:-napsakuraneko}-client
+    image: ${NS_CLIENT_IMAGE:-napsakuraneko:0.8.0}
+    build:
+      context: .
+      target: live
+      dockerfile: deploy/probe.Dockerfile
+      args:
+        BASE: ${NS_BASE:-ubuntu:24.04}
+        APT_MIRROR: ${NS_APT_MIRROR:-}
+      additional_contexts:
+        package: ./.temp/download
+    platform: linux/amd64
+    init: true
+    restart: ${NS_RESTART_POLICY:-no}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${NS_SECCOMP_PROFILE:-./.temp/seccomp-qq.json}
+    shm_size: 512m
+    ulimits:
+      core: 0
+    ports:
+      - "${NS_WEBUI_BIND:-127.0.0.1}:${NS_WEBUI_PORT:-6960}:6960"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [astrbot]
+    environment:
+      NS_CLIENT_SETUP: ${NS_CLIENT_SETUP:-file}
+    tmpfs:
+      - /run/napsakuraneko:uid=11001,gid=11001,mode=0700,size=64m
+    volumes:
+      - type: bind
+        source: ${NS_CLIENT_CONFIG:-./config/config.json}
+        target: /etc/napsakuraneko/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - qq_profile:/home/probe/.config/QQ
+      - state:/var/lib/napsakuraneko
+      - onebot_secret:/run/secrets:ro
+    stop_grace_period: 12s
+    healthcheck:
+      test: ["CMD-SHELL", "napsakuraneko status >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  astrbot:
+    profiles: [pair]
+    image: ${NS_ASTRBOT_IMAGE:-soulter/astrbot@sha256:488156b7ed38f1af053598fe20fa42f3a02861db5ad5f3c2745b56403f13e6a6}
+    platform: linux/amd64
+    restart: ${NS_RESTART_POLICY:-no}
+    networks: [astrbot]
+    ports:
+      - "${NS_ASTRBOT_BIND:-127.0.0.1}:${NS_ASTRBOT_PORT:-16185}:6185"
+    volumes:
+      - astrbot_data:/AstrBot/data
+    tmpfs:
+      - /AstrBot/data/temp:mode=0700,size=128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',6185),3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 45s
+
+volumes:
+  qq_profile:
+    external: true
+    name: ${NS_PROFILE_VOLUME:-napsakuraneko-qq}
+  state:
+  onebot_secret:
+    external: true
+    name: ${NS_SECRET_VOLUME:-napsakuraneko-secret}
+  astrbot_data:
+
+networks:
+  astrbot:
+    external: true
+    name: ${NS_ASTRBOT_NETWORK:-astrbot_astrbot_network}

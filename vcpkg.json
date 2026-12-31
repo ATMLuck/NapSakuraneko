@@ -1,6 +1,6 @@
 {
   "name": "napsakuraneko",
-  "version-string": "0.7.0",
+  "version-string": "0.8.0",
   "builtin-baseline": "84bab45d415d22042bd0b9081aea57f362da3f35",
   "dependencies": ["boost-asio", "boost-beast", "boost-url", "nlohmann-json", "openssl", "sqlite3",
                    "libpng", "libjpeg-turbo"],

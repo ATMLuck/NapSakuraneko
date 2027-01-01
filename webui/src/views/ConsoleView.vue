@@ -4,6 +4,8 @@ import BrandIcon from '../components/BrandIcon.vue'
 import QqLoginPanel from '../components/QqLoginPanel.vue'
 import StatusCards from '../components/StatusCards.vue'
 import DoctorPanel from '../components/DoctorPanel.vue'
+import ConfigPanel from '../components/ConfigPanel.vue'
+import LogPanel from '../components/LogPanel.vue'
 import SecurityActions from '../components/SecurityActions.vue'
 import chibiSticker from '../assets/sakuraneko-chibi.webp'
 import type { ConsoleTab } from '../components/AppHeader.vue'
@@ -82,7 +84,7 @@ const pipelineSteps = computed(() => {
             : '等待桥接',
     },
     {
-      label: 'AstrBot WS',
+      label: 'OneBot WS',
       state:
         s?.ready
           ? 'ok'
@@ -97,7 +99,7 @@ const pipelineSteps = computed(() => {
           ? '已连通 · 业务就绪'
           : s.wsState === 'connected'
             ? `已连通 (${s.reason})`
-            : s.wsState,
+            : s.wsState === 'waiting_token' ? '等待配置令牌' : s.wsState,
     },
   ]
 })
@@ -119,7 +121,7 @@ const pipelineSteps = computed(() => {
           NapSakuraneko <span>运行控制台</span>
         </h1>
         <p class="hero-subtitle">
-          单容器独立 OneBot 11 网关 · 直观掌控 QQ 登录态、账号绑定、AstrBot 反向 WS 与 Doctor 诊断。
+          单容器独立 OneBot 11 网关 · 管理 QQ 登录、账号绑定、反向 WS 与运行配置。
         </p>
 
         <div class="pipeline-strip" aria-label="核心运行链路">
@@ -194,7 +196,9 @@ const pipelineSteps = computed(() => {
       @refresh="fetchDoctorNow"
     />
 
-    <!-- Tab 3：账号绑定与安全设置 -->
+    <ConfigPanel v-else-if="activeTab === 'config'" :bound-uin="status?.boundUin" />
+    <LogPanel v-else-if="activeTab === 'logs'" />
+
     <SecurityActions
       v-else
       :status="status"

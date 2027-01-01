@@ -2,7 +2,7 @@
 
 <img src="webui/src/assets/sakuraneko-avatar.webp" width="112" height="112" alt="NapSakuraneko" />
 
-# NapSakuraneko
+# NapSakuraneko v1.0.0
 
 **面向无桌面 Linux 服务器的独立个人 QQ OneBot 11 协议端**
 
@@ -127,7 +127,7 @@ flowchart TD
 | 状态机 | 演进路径 | 容错与隔离策略 |
 | --- | --- | --- |
 | **QQ 身份与绑定** | `unbound` / `unverified` → `login` → `matched` / `mismatch` → `offline` | 空账号配置首次登录成功后原子绑定 UIN；检测到异号立即阻断收发与 WS；切换账号须在 WebUI 经管理员密码复核后显式解绑 |
-| **AstrBot 反向 WS** | `waiting_qq` → `connecting` → `connected` → `backoff` | 仅在 QQ 身份核验通过后建连；每次重连递增连接代次，旧连接回调与在途响应严格隔离；断网重连不触发 QQ 重新登录 |
+| **OneBot 反向 WS** | `waiting_token` → `waiting_qq` → `connecting` → `connected` → `backoff` | 设置令牌并通过 QQ 身份核验后才建立连接。重连递增连接代次，旧连接回调与在途响应隔离。重新连接 WS 不触发 QQ 登录 |
 | **SQLite 状态存储** | `open` → `migrate (v3)` → `healthy` → `degraded` | 使用 WAL 模式、`synchronous=FULL` 与 `foreign_keys=ON`；存储异常时中止副作用落库但保留管理与诊断通道 |
 
 **异步与线程调度约定**：
@@ -213,6 +213,7 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
   2. **管理员登录（`LoginView`）**：校验管理员账号密码，内置来源 IP 与全局失败限流保护。
   3. **运行控制台（`ConsoleView`）**：
      - **总览与 QQ 登录**：实时展示核心存活/在线/就绪链路、二维码图片展示与过期一键刷新、单账号快速登录确认、手机确认状态提示、QQ/AstrBot 连接代次与心跳计数。
+     - **运行配置**　管理私聊和群聊权限、AstrBot 地址与令牌、心跳与重连、数据保留时间、资源限制和日志二维码。保存需复核管理员密码，支持恢复部署默认值。
      - **Doctor 深度诊断**：按需拉取脱敏诊断快照，展示组件版本、目录权限、原生能力矩阵、队列水位、消息/引用/撤回/图片统计及上次掉线原因。
      - **安全与账号绑定**：修改管理员密码（即时注销全部已有会话）、在动态绑定模式下经管理员密码二次确认后显式解绑并重置当前账号。
 - **凭据与接口防护**
@@ -240,7 +241,36 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
 
 项目面向 **Linux `x86_64` Docker Engine + Docker Compose v2** 部署（Windows 环境建议通过 WSL2 + Docker Desktop 运行 Linux 容器）。
 
-### 容器编排模式
+### 新部署 · 独立启动
+
+只需本项目的新版 `live` 镜像、Docker、Compose 和 tar。默认只启动客户端，自动创建网络、QQ 资料卷和状态卷。使用 Linux 或 WSL2 的 Bash，在新目录导出[启动清单](deploy/compose.quick.yaml)和 QQ 沙箱配置。请保留导出的文件供重建使用。
+
+```bash
+set -euo pipefail
+mkdir napsakuraneko-quick
+cd napsakuraneko-quick
+export NS_CLIENT_IMAGE=napsakuraneko:quick
+docker run --rm --pull never --network none "$NS_CLIENT_IMAGE" bundle | tar -xf -
+docker compose up -d --no-build --pull never --wait
+docker compose ps
+```
+
+1. 在可信终端查看 `docker compose logs client` 获取引导码，访问 [NapSakuraneko](http://127.0.0.1:6960/) 创建管理员。日志可能包含二维码和引导码，请勿转发。远程可使用 SSH 本地端口转发。
+2. [独立默认配置](config/standalone.example.json)允许直接登录 QQ。私聊和群聊名单为空，全量关闭。初始没有 OneBot 令牌，反向 WS 保持 `waiting_token`，不会连接任何对端。
+3. 需要接入 OneBot 应用时，在「运行配置」输入对端的反向 WS 地址及令牌，或点击「生成随机令牌」并在保存前复制到对端。填写需要开放的名单。保存后在「运行日志」点击「重启」，也可以在部署目录执行 `docker compose restart client`，重启前仍使用原有权限。新打开的令牌框始终为空，已有令牌时留空保留，更换地址须填写新令牌。
+4. 按需启动独立的 [AstrBot](http://127.0.0.1:16185/)，在同一目录运行 `docker compose --profile pair up -d --no-build --pull never --wait`。此选项需要本地已有清单指定的 AstrBot 镜像，也可设 `NS_ASTRBOT_IMAGE` 指向本地标签。NapSakuraneko 不写入 AstrBot 配置。请在 AstrBot 自行添加 OneBot v11 平台，监听 `0.0.0.0:6199`，令牌两端保持一致。此时客户端可用 `ws://astrbot:6199/ws`。
+5. 「运行日志」可筛选接收、发送和异常事件，查看最近 200 条运行记录。消息正文只在管理员页面预览，媒体使用占位符。日志预览最多保留 30 分钟，撤回后移除，解绑或重启清空。`docker logs` 输出收发结果，不含聊天正文，仍需保护引导码和登录二维码。
+6. 「运行日志」中的「重启」和「关机」需复核管理员密码，仅影响客户端。关机后执行 `docker compose start client` 恢复。请同步更新 Compose 清单，客户端使用 `restart: on-failure`，旧的 `unless-stopped` 会在关机后自动重启。主机或 Docker 重启后请手动启动客户端。
+7. 停机使用 `docker compose down`。启用双容器时使用 `docker compose --profile pair down`。请保留数据卷，避免执行 `down -v`。管理端口仅绑定回环，可设置 `NS_WEBUI_PORT` 和 `NS_ASTRBOT_PORT`。OneBot 端口不对外发布。
+
+从源码构建时，先按 [准备脚本](deploy/prepare.ps1)准备固定版本的 Linux QQ 安装包，在项目根目录执行以下命令。第二条命令用 Node 断网验证独立启动和保卷重建，可加 `--pair` 检查可选 AstrBot 的平台仍为空。测试使用独立临时卷，不登录 QQ。
+
+```bash
+docker build -f deploy/probe.Dockerfile --build-context package=./.temp/download --target live -t napsakuraneko:quick .
+node deploy/check-quick.cjs
+```
+
+### 既有部署 · 外部文件与网络
 
 根目录提供一体化服务器编排文件 [`compose.server.yaml`](compose.server.yaml)，支持两种拓扑：
 
@@ -259,7 +289,7 @@ docker compose -f compose.server.yaml --profile pair up -d
 
 ### 核心配置结构
 
-生产与服务器部署使用 v2 配置格式，完整字段与默认值见 [`config/server.example.json`](config/server.example.json)：
+独立和外部文件部署均使用 v2 格式。独立默认值见 [standalone.example.json](config/standalone.example.json)，下表对应 [server.example.json](config/server.example.json) 外部文件模式。
 
 | 配置段 | 主要作用 | 默认安全基线 |
 | --- | --- | --- |
@@ -270,7 +300,9 @@ docker compose -f compose.server.yaml --profile pair up -d
 | `limits` | 单帧/单图字节上限、队列项数与字节预算、查询/发送/图片超时 | 单图 8 MiB，单帧 16 MiB，发送超时 15s |
 | `access` | 私聊与群聊独立白名单及全量开关 | 均默认关闭全量、白名单为空 |
 
-### 典型上线流程
+### 外部文件模式的上线流程
+
+文件模式默认由运维管理。使用新版镜像时，可显式设置 `NS_CLIENT_SETUP=managed` 后重建客户端，将已挂载的 v2 单连接配置作为初始值，保留挂载的令牌。数据库目录需由容器 UID 11001 独占且权限为 0700。WebUI 保存的字段优先于初始值。改回 `file` 时只读外部配置，原状态卷中的编辑仍保留。临时联调模式始终禁用配置编辑。
 
 1. **准备隔离资源**：复制 [`config/server.example.json`](config/server.example.json) 到宿主机私有路径并配置 AstrBot 地址与会话白名单；为当前账号准备独立的 `qq_profile` 卷、状态卷和 `0400` 只读 `onebot_token` 密钥卷。
 2. **启动并初始化 WebUI**：拉起容器后，在受控终端查看容器启动日志中的 WebUI 地址与一次性引导码，访问 `http://127.0.0.1:6960/`（或经 HTTPS 反向代理）创建管理员账户。
@@ -310,5 +342,7 @@ NapSakuraneko/
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
+
+[QQ 沙箱配置](deploy/seccomp-qq.json)基于 Moby profiles 的 [Apache 2.0](deploy/Apache-2.0) 文件修改，来源和改动见 [NOTICE](deploy/NOTICE.txt)。
 
 Copyright © 2026 **ATMLuck**

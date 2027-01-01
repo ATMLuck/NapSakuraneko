@@ -2,12 +2,18 @@ import type {
   ApiRoutes,
   AuthState,
   ChangePasswordBody,
+  ConfigView,
+  SavedConfig,
+  SaveConfigBody,
   Doctor,
   ErrorCode,
   Health,
   LoginAction,
   LoginBody,
   LoginPanel,
+  RuntimeLogs,
+  ServiceAccepted,
+  ServiceAction,
   SetupBody,
   Status,
   UnbindBody,
@@ -23,6 +29,10 @@ export type ApiRequestOptions<P extends ApiPath> = {
   (ApiRoutes[P]['csrf'] extends true ? { csrf: string } : { csrf?: never })
 
 const KNOWN_ERROR_CODES = new Set<string>([
+  'control_disabled',
+  'invalid_config',
+  'config_changed',
+  'config_readonly',
   'invalid_request',
   'invalid_path',
   'invalid_credentials_format',
@@ -62,6 +72,35 @@ function record(value: unknown): value is Record<string, unknown> {
 // Fail closed on proxy error objects returned as HTTP 200. Check the fields
 // driving routing, sensitive actions and the nested objects read by templates.
 function validResponse(path: ApiPath, data: Record<string, unknown>): boolean {
+  if (path === '/api/v1/logs') {
+    return typeof data.controlEnabled === 'boolean' && Array.isArray(data.entries) &&
+      data.entries.length <= 200 && data.entries.every(e =>
+        record(e) && Number.isSafeInteger(e.id) && Number.isSafeInteger(e.time) &&
+        typeof e.level === 'string' && ['info', 'warn', 'error'].includes(e.level) &&
+        typeof e.source === 'string' && ['Core', 'WebUI', 'Storage', 'QQ', 'OneBot'].includes(e.source) &&
+        typeof e.message === 'string' && (e.chat === undefined || (record(e.chat) &&
+          (e.chat.direction === 'received' || e.chat.direction === 'sent') &&
+          (e.chat.channel === 'private' || e.chat.channel === 'group') && typeof e.chat.text === 'string')))
+  }
+  if (path.startsWith('/api/v1/service/')) {
+    return data.accepted === true && data.action === path.split('/').pop()
+  }
+  if (path === '/api/v1/config' || path === '/api/v1/config/save') {
+    if (data.editable === false) return path === '/api/v1/config'
+    const s = data.settings
+    if (data.editable !== true || typeof data.revision !== 'string' || !/^[a-f0-9]{32}$/.test(data.revision) ||
+        typeof data.restartRequired !== 'boolean' || typeof data.customToken !== 'boolean' ||
+        typeof data.tokenConfigured !== 'boolean' ||
+        !record(s) || !record(s.connection) || !record(s.access) || !record(s.storage) || !record(s.limits)) return false
+    const ids = (a: unknown) => Array.isArray(a) && a.every(v => typeof v === 'string' && /^[1-9]\d*$/.test(v))
+    return typeof s.logQrCode === 'boolean' && typeof s.connection.url === 'string' &&
+      typeof s.access.allowAllPrivate === 'boolean' && typeof s.access.allowAllGroups === 'boolean' &&
+      ids(s.access.privateUins) && ids(s.access.groupUins) &&
+      [s.connection.heartInterval, s.connection.reconnectInterval, s.connection.reconnectMaxInterval,
+        s.storage.snapshotRetentionDays, s.storage.mappingRetentionDays, s.limits.maxFrameBytes,
+        s.limits.maxImageBytes, s.limits.queueItems, s.limits.queueBytes, s.limits.queryTimeoutMs,
+        s.limits.sendTimeoutMs, s.limits.imageTimeoutMs].every(n => Number.isSafeInteger(n) && Number(n) > 0)
+  }
   if (path === '/healthz') return typeof data.live === 'boolean'
   if (path.startsWith('/api/v1/auth/')) {
     if (typeof data.initialized !== 'boolean' || typeof data.authenticated !== 'boolean' ||
@@ -141,7 +180,8 @@ export async function apiRequest<P extends ApiPath>(
     signal?.removeEventListener('abort', cancel)
   }
 
-  if (!res.ok || !record(payload) || !validResponse(path, payload)) {
+  if (!res.ok || (path.startsWith('/api/v1/service/') && res.status !== 202) ||
+      !record(payload) || !validResponse(path, payload)) {
     const rawCode = record(payload) && typeof payload.error === 'string' ? payload.error : null
     const code: ErrorCode | 'unexpected_response' =
       rawCode && KNOWN_ERROR_CODES.has(rawCode) ? (rawCode as ErrorCode) : 'unexpected_response'
@@ -152,6 +192,18 @@ export async function apiRequest<P extends ApiPath>(
 }
 
 export const api = {
+  getLogs(signal?: AbortSignal): Promise<RuntimeLogs> {
+    return apiRequest('/api/v1/logs', { signal })
+  },
+  service(action: ServiceAction, password: string, csrf: string): Promise<ServiceAccepted> {
+    return apiRequest(`/api/v1/service/${action}`, { body: { password }, csrf })
+  },
+  getConfig(signal?: AbortSignal): Promise<ConfigView> {
+    return apiRequest('/api/v1/config', { signal })
+  },
+  saveConfig(body: SaveConfigBody, csrf: string): Promise<SavedConfig> {
+    return apiRequest('/api/v1/config/save', { body, csrf })
+  },
   getHealth(signal?: AbortSignal): Promise<Health> {
     return apiRequest('/healthz', { signal })
   },

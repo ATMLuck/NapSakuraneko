@@ -329,7 +329,7 @@ async function submitUnbind(): Promise<void> {
           <div>
             <strong>解绑并重置当前 QQ 账号</strong>
             <p>
-              将断开 AstrBot 反向 WS，清除消息映射、快照、序列索引与操作记录，并尝试退出桌面 QQ；保留管理员密码、配置与 QQ 资料卷。
+              将断开 OneBot 反向 WS，清除消息映射、快照、序列索引与操作记录，并尝试退出桌面 QQ。保留管理员密码、配置与 QQ 资料卷。
             </p>
           </div>
           <button
@@ -374,7 +374,7 @@ async function submitUnbind(): Promise<void> {
         <div class="banner banner-info">
           <BrandIcon name="shield" :size="17" />
           <div>
-            修改管理员密码后，全部浏览器会话将立即失效并要求使用新密码重新登录；此操作不会退出已在线的 QQ 或中断 AstrBot 业务转发。
+            修改管理员密码后，全部浏览器会话将立即失效并要求使用新密码重新登录。此操作不会退出已在线的 QQ 或中断 OneBot 消息转发。
           </div>
         </div>
 
@@ -532,7 +532,7 @@ async function submitUnbind(): Promise<void> {
             <div class="scope-col">
               <strong class="txt-danger">将会清除</strong>
               <ul>
-                <li>AstrBot 反向 WS 连接立即断开</li>
+                <li>OneBot 反向 WS 连接立即断开</li>
                 <li>消息短 ID 映射、消息快照</li>
                 <li>原生序列索引与操作记录</li>
                 <li>尝试通知容器内桌面 QQ 退出</li>

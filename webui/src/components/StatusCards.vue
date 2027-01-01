@@ -41,6 +41,7 @@ const wsLabel = computed(() => {
   if (ws === 'backoff') return '退避重连'
   if (ws === 'auth_failed') return '鉴权拒绝'
   if (ws === 'waiting_qq') return '等待 QQ'
+  if (ws === 'waiting_token') return '等待令牌'
   return '-'
 })
 
@@ -152,7 +153,7 @@ const heartbeatRate = computed(() => {
             {{ wsLabel }}
           </span>
         </div>
-        <h3>AstrBot 反向 WS</h3>
+        <h3>OneBot 反向 WS</h3>
         <div class="metric-kv">
           <div>
             <span>连接代次</span>

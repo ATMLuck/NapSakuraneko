@@ -1,0 +1,5 @@
+seccomp-qq.json is derived from Moby profiles (Apache License 2.0).
+https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json
+NapSakuraneko modifications: allow the three clone and two unshare namespace
+flag combinations and chroot used by Chromium. See deploy/prepare.ps1.
+The bundle includes Apache-2.0. The runtime copy is /usr/share/common-licenses/Apache-2.0.

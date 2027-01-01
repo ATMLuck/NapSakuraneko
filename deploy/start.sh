@@ -9,7 +9,20 @@ if [[ "${NS_VALIDATION_ONLY:-}" == 1 ]]; then
     *) exit 1 ;;
   esac
 fi
-if [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-file}" == file ]]; then
+if [[ "${NS_QQ_CLIENT:-}" == 1 && "${1:-}" == bundle ]]; then
+  # Only public build inputs. Never export runtime state or credentials.
+  exec tar -C /usr/share/napsakuraneko/bundle -cf - compose.yaml seccomp-qq.json NOTICE.txt \
+    -C /usr/share/common-licenses Apache-2.0
+fi
+if [[ "${NS_QQ_CLIENT:-}" == 1 && -z "${NS_CLIENT_SETUP:-}" && ! -e /etc/napsakuraneko/config.json ]]; then
+  export NS_CLIENT_SETUP=managed
+fi
+if [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-}" == managed ]]; then
+  program=napsakuraneko
+  seed=/etc/napsakuraneko/config.json
+  if [[ ! -e "$seed" ]]; then seed=/usr/share/napsakuraneko/default.json; fi
+  args+=(--config "$seed")
+elif [[ "${NS_QQ_CLIENT:-}" == 1 && "${NS_CLIENT_SETUP:-file}" == file ]]; then
   program=napsakuraneko
   args+=(--config /etc/napsakuraneko/config.json)
 elif [[ "${NS_QQ_TRIAL:-}" == 1 || "${NS_QQ_CLIENT:-}" == 1 ]]; then
@@ -25,15 +38,21 @@ core=$!
 desktop=
 cleanup() {
   trap - TERM INT EXIT
-  kill -TERM "$core" 2>/dev/null || true
+  if [[ -n "$core" ]]; then kill -TERM "$core" 2>/dev/null || true; fi
   if [[ -n "$desktop" ]]; then
     for i in {1..30}; do
       kill -0 "$desktop" 2>/dev/null || break
       sleep 0.1
     done
     kill -TERM -- "-$desktop" 2>/dev/null || true
+    for i in {1..20}; do
+      kill -0 -- "-$desktop" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL -- "-$desktop" 2>/dev/null || true
+    wait "$desktop" 2>/dev/null || true
   fi
-  wait "$core" 2>/dev/null || true
+  if [[ -n "$core" ]]; then wait "$core" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
@@ -49,10 +68,27 @@ while true; do
   desktop=$!
   rc=0
   wait -n -p exited "$core" "$desktop" || rc=$?
-  # An authenticated unbind restarts only the QQ desktop, preserving the WebUI.
-  if [[ "$exited" != "$desktop" || "$rc" != 75 || "${NS_QQ_CLIENT:-}" != 1 ]]; then
-    exit "$rc"
+  if [[ "$exited" == "$desktop" ]]; then
+    # Unbinding replaces only the QQ desktop, preserving the WebUI.
+    if [[ "$rc" == 75 && "${NS_QQ_CLIENT:-}" == 1 ]]; then
+      desktop=
+      kill -0 "$core" 2>/dev/null || exit 1
+      continue
+    fi
+    # Closing IPC can make the desktop exit just before the core. Only the
+    # core may request a restart. Don't interpret a desktop exit as one.
+    for i in {1..20}; do
+      kill -0 "$core" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$core" 2>/dev/null; then exit 1; fi
+    rc=0
+    wait "$core" || rc=$?
   fi
-  desktop=
-  kill -0 "$core" 2>/dev/null || exit 1
+  core=
+  if [[ "$rc" == 76 && "${NS_QQ_CLIENT:-}" == 1 ]]; then
+    cleanup
+    exec "$0"
+  fi
+  exit "$rc"
 done

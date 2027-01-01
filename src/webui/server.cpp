@@ -35,9 +35,10 @@ bool is_json(std::string_view type) {
 }
 } // namespace
 
-Server::Server(io::io_context& ctx, Service& service, const WebConfig& cfg, std::optional<Administrator> admin)
+Server::Server(io::io_context& ctx, Service& service, const WebConfig& cfg, std::optional<Administrator> admin,
+               Settings settings, std::function<void(Control)> control)
     : service_(service), config_(cfg), acceptor_(ctx), tick_(ctx), sessions_(cfg.idle,cfg.lifetime),
-      admin_(std::move(admin)) {
+      admin_(std::move(admin)), settings_(std::move(settings)), control_(std::move(control)) {
     bool generated{};
     if (!admin_) setup_ = setup_code(generated);
     else if (!valid_username(admin_->username)) throw std::runtime_error("invalid administrator");
@@ -131,6 +132,15 @@ awaitable<void> Server::handle(std::shared_ptr<Socket> owner) {
         }
     }
     wipe(req.body());
+    // A verified operation stays accepted even if the browser disconnects.
+    // Let the HTTP write complete before the shutdown closes all sockets.
+    struct AfterReply {
+        Server& server;
+        Control command;
+        ~AfterReply() {
+            if (command != Control::None && !server.stopping_) server.control_(command);
+        }
+    } after{*this,result.control};
     if (!socket.is_open()) co_return;
     http::response<http::string_body> response(static_cast<http::status>(result.code),11);
     response.keep_alive(false);

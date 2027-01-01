@@ -1,11 +1,12 @@
 #pragma once
 #include "webui/auth.hpp"
-#include "runtime/config.hpp"
+#include "runtime/settings.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <nlohmann/json.hpp>
+#include <functional>
 #include <set>
 
 namespace ns {
@@ -18,12 +19,14 @@ struct Request {
     bool json{};
     std::string& body;
 };
+enum class Control { None, Restart, Shutdown };
 struct Reply {
     int code;
     std::string body;
     std::string type = "application/json; charset=utf-8";
     std::optional<std::string> cookie{};
     int retry{};
+    Control control{};
 };
 inline Reply json(const Json& data) { return {200,data.dump()}; }
 inline Reply error(int status, const char* code) {
@@ -41,8 +44,10 @@ class Server {
     Sessions sessions_;
     Attempts attempts_;
     std::optional<Administrator> admin_;
+    Settings settings_;
+    std::function<void(Control)> control_;
     std::string setup_, last_digest_, last_state_;
-    bool busy_{}, stopping_{};
+    bool busy_{}, stopping_{}, draining_{};
     io::awaitable<void> accept();
     io::awaitable<void> handle(std::shared_ptr<Socket> owner);
     io::awaitable<Reply> route(const Request& req);
@@ -55,7 +60,8 @@ class Server {
     std::uint64_t page_{};
     Clock::time_point captured_{};
 public:
-    Server(io::io_context& io, Service& service, const WebConfig& config, std::optional<Administrator> admin);
+    Server(io::io_context& io, Service& service, const WebConfig& config, std::optional<Administrator> admin,
+           Settings settings, std::function<void(Control)> control);
     ~Server();
     void stop();
 };

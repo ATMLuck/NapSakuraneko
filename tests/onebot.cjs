@@ -224,6 +224,7 @@ async function faults(app,peer,connections) {
   app.send({action:'get_version_info'})
   const version = await next()
   assert.equal(version.data.app_name,'NapSakuraneko')
+  assert.equal(version.data.app_version,require('../vcpkg.json')['version-string'])
   assert.equal(version.data.protocol_version,'v11')
   peer.event('message.receive',direct)
   peer.event('message.receive',{...direct,senderUin:'10001',nativeId:native(102)})

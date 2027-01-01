@@ -42,5 +42,6 @@ struct Config {
     std::optional<Access> access{};
     WebConfig web{};
 };
-Config load_config(const std::string& file);
+class Settings;
+Config load_config(const std::string& file, Settings* settings = nullptr);
 } // namespace ns

@@ -51,14 +51,14 @@ Seconds now() { return duration_cast<seconds>(system_clock::now().time_since_epo
 Service::Service(io::io_context& io, const Config& config, Store& store, const std::string& path)
     : io_(io), cfg_(config), locked_(!config.self.empty()), store_(store),
       media_dir_(std::filesystem::path(path).parent_path()/"media"),
-      bridge_(io, cfg_, path), ws_(io, cfg_), cleanup_(io) {
+      bridge_(io, cfg_, path, log_), ws_(io, cfg_, log_), cleanup_(io) {
     cfg_.self = store_.account();
     if (cfg_.access && cfg_.access->users.contains(cfg_.self)) throw std::runtime_error("invalid access");
     bridge_.require_login(store_.require_login());
     bridge_.bind_account = [this](const std::string& account){ return bind_account(account); };
     if (cfg_.access) media::initialize(media_dir_);
     bridge_.changed = [this](bool mismatch, std::string nickname) {
-        if (mismatch || stopping_ || bridge_.network_down()) {
+        if (mismatch || stopping_ || draining_ || bridge_.network_down()) {
             nickname_.clear();
             ws_.stop();
         } else {
@@ -80,6 +80,7 @@ awaitable<void> Service::bind_account(const std::string& account) {
     try {
         co_await on_worker(db_,[&]{ store_.bind(account); });
         cfg_.self = account;
+        log_.info("QQ","首次登录已绑定账号");
     } catch (...) { failure(); throw; }
 }
 
@@ -96,6 +97,8 @@ awaitable<std::string> Service::unbind() {
     try {
         co_await on_worker(db_,[this]{ store_.unbind(); });
         cfg_.self.clear();
+        log_.clear_messages();
+        log_.info("QQ","账号已解绑，等待重新登录");
         co_await bridge_.finish_reset();
         resetting_ = false;
     } catch (...) { failure(); throw; } // Stay fenced off until a clean restart.
@@ -113,11 +116,25 @@ std::shared_ptr<media::Batch> Service::batch() {
 }
 
 void Service::start() {
+    log_.info("Core","核心服务已启动，状态库已打开");
+    if (cfg_.token.empty()) log_.info("OneBot","等待配置 OneBot 令牌");
+    else log_.info("OneBot","等待 QQ 身份核验");
     bridge_.start();
     schedule_cleanup();
 }
+bool Service::control_enabled() const {
+    const auto* client = std::getenv("NS_QQ_CLIENT");
+    return client && std::string_view(client)=="1" && cfg_.access && !cfg_.access->validation;
+}
+bool Service::prepare_stop() {
+    if (draining_ || stopping_ || resetting_ || items_ || login_busy_ || bridge_.binding()) return false;
+    draining_ = true;
+    ws_.stop();
+    return true;
+}
 void Service::stop() {
     stopping_ = true;
+    log_.info("Core","正在关闭核心服务");
     cleanup_.cancel();
     ws_.stop();
     bridge_.stop();
@@ -199,7 +216,7 @@ awaitable<Json> Service::manage(std::string cmd) {
     }
     const bool qr = cmd == "login";
     Json rejected{{"error","unavailable"}};
-    if (stopping_ || login_busy_ || !bridge_.login_ready(cmd))
+    if (stopping_ || draining_ || login_busy_ || !bridge_.login_ready(cmd))
         co_return rejected;
     const auto page = bridge_.page();
     const std::string id = nonce(), name = qr ? "session.qr" :
@@ -224,13 +241,14 @@ awaitable<Json> Service::manage(std::string cmd) {
     co_return out;
 }
 void Service::failure() {
-    if (healthy_) std::cerr << "State unavailable, restart after checking storage\n";
+    if (healthy_) log_.error("Storage","状态库不可用，请检查存储后重启");
     healthy_ = false;
 }
 void Service::schedule_cleanup() {
     cleanup_.expires_after(minutes(1));
     cleanup_.async_wait([this](auto ec) {
         if (ec) return;
+        log_.expire();
         io::co_spawn(db_, invoke_worker([this] { store_.purge(now()); }),
             io::bind_executor(io_, [this](std::exception_ptr e) {
                 if (e) failure();
@@ -240,10 +258,10 @@ void Service::schedule_cleanup() {
 }
 
 void Service::incoming(const Json& data, bool recall) {
-    if (!healthy_) return;
+    if (!healthy_ || draining_ || stopping_) return;
     auto size = data.dump().size();
     if (items_ >= cfg_.limits.items || bytes_ + size > cfg_.limits.bytes) {
-        std::cerr << "Client event queue full\n";
+        log_.warn("Core","入站事件队列已满");
         if (recall) failure(); // do not serve a possibly withdrawn snapshot
         return;
     }
@@ -316,6 +334,10 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
             const bool changed = store_.recall(msg.peer,msg.native_id,now());
             return changed && old ? old->id : 0;
         });
+        if (id) {
+            log_.forget(id);
+            log_.info("QQ","收到撤回通知");
+        }
         if (id && epoch == bridge_.epoch() && !actor.empty() && !msg.sender.uin.empty()) {
             if (ws_.event(gen, ob::recalled(cfg_.self,now(),msg.peer,id,msg.sender.uin,actor).dump())) ++notices_;
         }
@@ -336,6 +358,7 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
         co_return;
     }
     if (msg.sender.uin == cfg_.self || epoch != bridge_.epoch()) co_return;
+    log_.message(saved.id,false,msg,cfg_.web.enable && control_enabled());
     const bool has_image = images(msg.segments);
     std::string payload, digest;
     if (has_image) {
@@ -345,6 +368,7 @@ awaitable<void> Service::ingest(Message msg, bool recall, Generation gen, std::u
         }
         if (payload.empty() || epoch != bridge_.epoch() || steady_clock::now() >= end) {
             ++image_failed_;
+            log_.warn("OneBot","图片消息未能上报");
             co_return;
         }
     } else payload = ob::message(cfg_.self,saved.id,msg).dump();
@@ -435,6 +459,7 @@ awaitable<void> Service::input(std::string frame) {
     };
     if (sending && !allowed()) {
         ++rejected_;
+        log_.warn("OneBot","发送请求不在允许范围内");
         ws_.reply(gen, reservation, ob::response(req, Error::Unsupported));
         co_return;
     }
@@ -509,8 +534,12 @@ void Service::complete(Job& job, Error error, Json data) {
             }
         } else if (error == Error::Uncertain) {
             ++unknown_;
+            log_.warn("QQ","消息发送结果未知，请核对后再操作");
             last_unknown_ = job.unknown_reason;
-        } else ++rejected_;
+        } else {
+            ++rejected_;
+            log_.warn("QQ","消息发送失败");
+        }
     }
     if (cfg_.trial && cmd.action == Action::Send)
         route(cmd.peer).outcome = error == Error::Ok ? "confirmed" :
@@ -697,6 +726,7 @@ awaitable<Result> Service::send(Job& job) {
         co_return failed(result.error);
     }
     auto id = co_await on_worker(db_, [&] { return store_.confirm(op, msg, now()); });
+    if (!job.done) log_.message(id,true,msg,cfg_.web.enable && control_enabled());
     if (cfg_.access && cfg_.access->features && FeatureCheck::is_target(cmd) && active(job))
         feature_.recall_id = id;
     co_return ok({{"message_id",id}});
@@ -729,6 +759,8 @@ awaitable<Result> Service::recall(Job& job) {
         co_return failed(r.error);
     }
     bool first = co_await on_worker(db_, [&] { return store_.recall(m->peer,m->native_id,now(),op); });
+    log_.forget(id);
+    if (first) log_.info("QQ","消息撤回已确认");
     if (first && job.client == bridge_.epoch() &&
         ws_.event(job.gen,ob::recalled(cfg_.self,now(),m->peer,id,cfg_.self,cfg_.self).dump())) ++notices_;
     co_return ok(nullptr);

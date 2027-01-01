@@ -4,6 +4,7 @@ import AmbientBackdrop from './components/AmbientBackdrop.vue'
 import AppHeader, { type ConsoleTab } from './components/AppHeader.vue'
 import BrandIcon from './components/BrandIcon.vue'
 import ServiceOfflineCard from './components/ServiceOfflineCard.vue'
+import ServiceTransition from './components/ServiceTransition.vue'
 import SetupView from './views/SetupView.vue'
 import LoginView from './views/LoginView.vue'
 import ConsoleView from './views/ConsoleView.vue'
@@ -25,6 +26,8 @@ const { status } = useConsoleState()
 const { toasts, dismissToast, pushToast } = useToast()
 
 function tabFromPathname(pathname: string): ConsoleTab {
+  if (pathname === '/logs') return 'logs'
+  if (pathname === '/config') return 'config'
   if (pathname === '/doctor') return 'doctor'
   if (pathname === '/security') return 'security'
   return 'overview'
@@ -35,7 +38,7 @@ const loggingOut = ref(false)
 
 watch(activeTab, (tab) => {
   if (!isAuthenticated.value) return
-  const target = tab === 'doctor' ? '/doctor' : tab === 'security' ? '/security' : '/console'
+  const target = tab === 'overview' ? '/console' : '/' + tab
   if (window.location.pathname !== target) {
     window.history.replaceState(null, '', target)
   }
@@ -112,6 +115,7 @@ async function handleLogout(): Promise<void> {
         @probe-health="checkServiceHealth()"
       />
 
+      <ServiceTransition v-else-if="phase === 'restart' || phase === 'shutdown'" :action="phase" />
       <SetupView v-else-if="phase === 'setup'" />
       <LoginView v-else-if="phase === 'login'" />
       <ConsoleView
@@ -125,7 +129,7 @@ async function handleLogout(): Promise<void> {
       <div class="page-container footer-inner">
         <span>NapSakuraneko WebUI · 同源零外链静态托管</span>
         <span class="footer-sep">·</span>
-        <span>仅管理鉴权、扫码与快速登录、状态与脱敏诊断</span>
+        <span>管理员鉴权、QQ 登录、运行配置与脱敏诊断</span>
       </div>
     </footer>
   </div>

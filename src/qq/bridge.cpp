@@ -1,4 +1,5 @@
 #include "qq/bridge.hpp"
+#include "runtime/log.hpp"
 #include "onebot11/codec.hpp"
 #include <boost/asio.hpp>
 #include <sys/socket.h>
@@ -24,8 +25,8 @@ void close(io::local::stream_protocol::socket& socket) {
 }
 } // namespace
 
-Bridge::Bridge(io::io_context& io, const Config& config, const std::string& path)
-    : io_(io), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self),
+Bridge::Bridge(io::io_context& io, const Config& config, const std::string& path, RuntimeLog& log)
+    : io_(io), log_(log), server_(io, Local::endpoint(path)), write_deadline_(io), self_(config.self),
       managed_(config.web.enable), trial_(config.trial), access_(config.access) {}
 
 Json Bridge::scope() const {
@@ -133,6 +134,7 @@ awaitable<void> Bridge::accept() {
         client_build_.clear();
         seq_ = 0;
         io::co_spawn(io_, read(s), [this, s](std::exception_ptr) {
+            if (server_.is_open() && !resetting_) log_.warn("QQ","客户端桥接已断开");
             binding_ = false;
             close(*s);
             if (state_ != "mismatch") state_ = "disconnected";
@@ -179,6 +181,7 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
             if (version.size() <= 32 && std::count(version.begin(),version.end(),'.') >= 2 &&
                 version.find_first_not_of("0123456789.-") == version.npos) client_build_ = version;
             ++connections_;
+            log_.info("QQ","客户端桥接已连接");
             state_ = "starting";
             last_report_ = steady_clock::now();
             session_ = nonce();
@@ -190,7 +193,21 @@ awaitable<void> Bridge::read(std::shared_ptr<Socket> s) {
             co_await io::async_write(*s, io::buffer(welcome), use_awaitable);
             binding_ = false;
         } else {
+            const auto old_state = state_, old_detail = detail_;
             packet(j);
+            if (old_state!=state_ || old_detail!=detail_) {
+                if (state_=="online" && old_state!=state_) log_.info("QQ","QQ 已在线，身份核验通过");
+                else if (state_=="mismatch" && old_state!=state_) log_.error("QQ","登录身份不匹配，已停止收发");
+                else if (state_=="offline") log_.warn("QQ","QQ 已离线");
+                else if (state_=="unavailable") log_.warn("QQ","客户端会话暂不可用");
+                else if (state_=="login") {
+                    if (detail_=="qr_ready") log_.info("QQ","等待扫码登录");
+                    else if (detail_=="qr_expired") log_.warn("QQ","登录二维码已过期");
+                    else if (detail_=="quick_login") log_.info("QQ","可使用已保存的账号快速登录");
+                    else if (detail_=="confirm_phone") log_.info("QQ","等待手机确认登录");
+                    else log_.info("QQ","等待登录");
+                }
+            }
             if (!candidate_.empty()) {
                 binding_ = true;
                 co_await bind_account(candidate_);

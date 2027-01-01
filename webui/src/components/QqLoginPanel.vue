@@ -63,11 +63,12 @@ function formatMsf(msfState: number): string {
 
 function formatWsState(wsState: Status['wsState']): string {
   const map: Record<Status['wsState'], string> = {
+    waiting_token: '等待配置 OneBot 令牌',
     waiting_qq: '等待 QQ 身份确认',
     connecting: '正在建立反向 WS 连接',
-    connected: '反向 WS 已连通 AstrBot',
+    connected: 'OneBot 反向 WS 已连接',
     backoff: '连接退避重连中',
-    auth_failed: 'AstrBot 令牌鉴权被拒绝',
+    auth_failed: 'OneBot 对端拒绝了令牌',
   }
   return map[wsState]
 }
@@ -80,9 +81,10 @@ function formatReason(reason: string): string {
     storage_error: 'SQLite 状态存储异常，已停止副作用操作',
     stopping: '服务正在有序停机',
     waiting_qq: '等待 QQ 在线并完成身份核验',
-    connecting: '正在连接 AstrBot 反向 WS',
-    backoff: 'AstrBot 反向 WS 正在退避重连',
-    auth_failed: 'AstrBot 反向 WS 认证失败，请核对 OneBot token',
+    waiting_token: '可独立登录 QQ。请在运行配置中填写或生成 OneBot 令牌后重启客户端。',
+    connecting: '正在连接 OneBot 对端',
+    backoff: 'OneBot 反向 WS 正在退避重连',
+    auth_failed: '认证失败，请核对两端的 OneBot 令牌',
     login: '等待完成 QQ 登录',
     disconnected: '桥接尚未连入核心',
     starting: '客户端正在启动与身份校验',
@@ -167,7 +169,7 @@ function handleContinueSubmit(): void {
 
       <div class="link-split">
         <div class="link-box">
-          <span class="link-k">AstrBot 反向 WS</span>
+          <span class="link-k">OneBot 反向 WS</span>
           <strong class="link-v" :class="status.wsState === 'connected' ? 'txt-ok' : 'txt-warn'">
             {{ formatWsState(status.wsState) }}
           </strong>
@@ -188,7 +190,7 @@ function handleContinueSubmit(): void {
       <div class="stage-icon">
         <BrandIcon name="alert" :size="28" />
       </div>
-      <h3>检测到 QQ 身份冲突，已自动阻断收发与 AstrBot 连接</h3>
+      <h3>检测到 QQ 身份冲突，已自动阻断收发与 OneBot 连接</h3>
       <p v-if="status.boundUin">
         当前客户端登录的账号与已绑定 UIN（<code class="mono">{{ status.boundUin }}</code>）不一致。请确认专用资料卷归属，或前往「账号与安全」核对解绑策略。
       </p>

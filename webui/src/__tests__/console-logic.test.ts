@@ -71,7 +71,7 @@ function makeDoctor(overrides: Partial<Doctor> = {}): Doctor {
   const { boundUin: _u, accountLocked: _l, ...snap } = base
   return {
     ...snap,
-    version: '0.8.0',
+    version: '1.0.0',
     directories: {
       runtime: { owned: true, private: true, accessible: true },
       state: { owned: true, private: true, accessible: true },

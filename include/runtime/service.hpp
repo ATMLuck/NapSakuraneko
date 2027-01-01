@@ -3,6 +3,7 @@
 #include "onebot11/codec.hpp"
 #include "qq/bridge.hpp"
 #include "runtime/trial.hpp"
+#include "runtime/log.hpp"
 #include "media/images.hpp"
 #include "storage/store.hpp"
 #include "transport/reverse.hpp"
@@ -16,6 +17,9 @@ public:
     ~Service();
     void start();
     void stop();
+    RuntimeLog& log() { return log_; }
+    bool control_enabled() const;
+    bool prepare_stop();
     boost::asio::awaitable<Json> manage(std::string cmd);
     boost::asio::awaitable<void> save_admin(const Administrator& admin, bool create);
     boost::asio::awaitable<std::string> unbind();
@@ -44,11 +48,12 @@ private:
     boost::asio::thread_pool db_{1};
     boost::asio::thread_pool media_{2};
     std::filesystem::path media_dir_;
+    RuntimeLog log_;
     Bridge bridge_;
     Reverse ws_;
     boost::asio::steady_timer cleanup_;
     std::string nickname_;
-    bool healthy_ = true, stopping_{};
+    bool healthy_ = true, stopping_{}, draining_{};
     std::size_t items_{}, bytes_{};
     std::map<Key, std::deque<Task>> sends_;
     using Turn = std::shared_ptr<boost::asio::steady_timer>;

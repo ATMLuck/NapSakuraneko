@@ -87,6 +87,9 @@ USER probe
 
 FROM desktop-core AS live
 COPY --from=webui-build /ui/dist/ /usr/share/napsakuraneko/webui/
+COPY config/standalone.example.json /usr/share/napsakuraneko/default.json
+COPY deploy/compose.quick.yaml /usr/share/napsakuraneko/bundle/compose.yaml
+COPY deploy/seccomp-qq.json deploy/NOTICE.txt /usr/share/napsakuraneko/bundle/
 ENV NS_QQ_CLIENT=1
 
 FROM desktop-core AS trial

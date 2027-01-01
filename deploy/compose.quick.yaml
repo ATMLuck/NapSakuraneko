@@ -1,0 +1,60 @@
+# Standalone client by default. Use --profile pair for an unmodified AstrBot. Export with the client's "bundle" command.
+name: napsakuraneko-quick
+services:
+  astrbot:
+    profiles: [pair]
+    image: ${NS_ASTRBOT_IMAGE:-soulter/astrbot@sha256:488156b7ed38f1af053598fe20fa42f3a02861db5ad5f3c2745b56403f13e6a6}
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NS_ASTRBOT_PORT:-16185}:6185"
+    volumes:
+      - astrbot_data:/AstrBot/data
+    tmpfs:
+      - /AstrBot/data/temp:mode=0700,size=128m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',6185),3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 45s
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  client:
+    image: ${NS_CLIENT_IMAGE:-napsakuraneko:quick}
+    platform: linux/amd64
+    init: true
+    # A WebUI shutdown is a clean exit. The entrypoint handles explicit restarts.
+    restart: on-failure
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp-qq.json
+    shm_size: 512m
+    ulimits:
+      core: 0
+    environment:
+      NS_CLIENT_SETUP: managed
+    ports:
+      - "127.0.0.1:${NS_WEBUI_PORT:-6960}:6960"
+    volumes:
+      - qq_profile:/home/probe/.config/QQ
+      - state:/var/lib/napsakuraneko
+    tmpfs:
+      - /run/napsakuraneko:uid=11001,gid=11001,mode=0700,size=64m
+    stop_grace_period: 12s
+    healthcheck:
+      test: ["CMD-SHELL", "napsakuraneko status >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    logging: *logs
+
+volumes:
+  astrbot_data:
+  qq_profile:
+  state:

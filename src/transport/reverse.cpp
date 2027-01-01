@@ -1,11 +1,11 @@
 #include "transport/wire.hpp"
-#include <iostream>
+#include "runtime/log.hpp"
 
 namespace ns {
 using namespace std::chrono;
 namespace io = boost::asio;
-Reverse::Reverse(io::io_context& ctx, const Config& cfg)
-    : io_(ctx), cfg_(cfg), ssl_(io::ssl::context::tls_client), retry_(ctx), heartbeat_(ctx), backoff_(cfg.retry) {
+Reverse::Reverse(io::io_context& ctx, const Config& cfg, RuntimeLog& log)
+    : io_(ctx), cfg_(cfg), log_(log), ssl_(io::ssl::context::tls_client), retry_(ctx), heartbeat_(ctx), backoff_(cfg.retry) {
     if (cfg.endpoint.tls) {
         ssl_.set_default_verify_paths();
         ssl_.set_verify_mode(io::ssl::verify_peer);
@@ -13,6 +13,7 @@ Reverse::Reverse(io::io_context& ctx, const Config& cfg)
 }
 
 const char* Reverse::state() const {
+    if (cfg_.token.empty()) return "waiting_token";
     if (connected_) return "connected";
     if (!enabled_) return "waiting_qq";
     if (wire_) return "connecting";
@@ -20,13 +21,14 @@ const char* Reverse::state() const {
 }
 
 void Reverse::online(bool value) {
-    if (enabled_ == value) return;
+    if (cfg_.token.empty() || enabled_ == value) return;
     enabled_ = value;
     if (!value) retry_.cancel(); // A bound but offline account can still answer get_status.
     else start();
 }
 
 void Reverse::stop() {
+    if (connected_) log_.info("OneBot","反向 WS 已关闭");
     enabled_ = false;
     retry_.cancel();
     lost(false);
@@ -34,12 +36,14 @@ void Reverse::stop() {
 
 void Reverse::start() {
     if (!enabled_ || wire_) return;
+    log_.info("OneBot","正在连接反向 WS");
     wire_ = cfg_.endpoint.tls ? tls_wire(io_, cfg_, ssl_) : plain_wire(io_, cfg_);
     const auto gen = ++epoch_;
     wire_->ready = [this, gen] {
         if (epoch_ != gen || !wire_) return;
         if (!enabled_) return lost(false);
         connected_ = true;
+        log_.info("OneBot","反向 WS 已连接");
         last_beat_ = 0;
         since_ = steady_clock::now();
         enqueue(meta(false));
@@ -75,7 +79,8 @@ void Reverse::lost(bool auth) {
     if (!enabled_) return;
     ++failures_;
     auth_failed_ = auth;
-    std::cerr << (auth ? "WS authentication rejected, check token\n" : "WS disconnected, retry scheduled\n");
+    if (auth) log_.warn("OneBot","反向 WS 鉴权失败，请核对令牌");
+    else log_.warn("OneBot","反向 WS 连接中断，已安排重试");
     if (auth) backoff_ = cfg_.retry_max;
     const auto wait = std::uniform_int_distribution<int>(backoff_ * 3 / 4, backoff_)(random_);
     backoff_ = std::min(backoff_ * 2, cfg_.retry_max);

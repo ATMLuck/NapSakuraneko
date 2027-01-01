@@ -25,6 +25,7 @@ Reply Server::state(const std::string& token) {
 }
 
 awaitable<Reply> Server::route(const Request& req) {
+    if (draining_) co_return error(503,"unavailable");
     const bool get = req.method=="GET", post = req.method=="POST";
     const auto& path = req.path;
     if (path=="/healthz") {
@@ -44,6 +45,9 @@ awaitable<Reply> Server::route(const Request& req) {
         if (post && !equal(csrf,req.csrf)) co_return error(403,"csrf");
     }
     if (get) {
+        if (path=="/api/v1/logs")
+            co_return json({{"controlEnabled",service_.control_enabled()},{"entries",service_.log().entries()}});
+        if (path=="/api/v1/config") co_return json(settings_.view());
         if (path=="/api/v1/status" || path=="/api/v1/doctor") {
             auto snapshot = co_await service_.manage(path.ends_with("doctor") ? "doctor" : "status");
             if (path.ends_with("status")) {
@@ -64,7 +68,8 @@ awaitable<Reply> Server::route(const Request& req) {
     wipe(req.body);
     auto& input = form.values;
     if (!input.is_object()) co_return error(400,"invalid_request");
-    if (setup || login || path=="/api/v1/auth/password" || path=="/api/v1/qq/unbind")
+    if (setup || login || path=="/api/v1/auth/password" || path=="/api/v1/qq/unbind" ||
+        path=="/api/v1/config/save" || path=="/api/v1/service/restart" || path=="/api/v1/service/shutdown")
         co_return co_await credential(req,input);
     if (!input.empty()) co_return error(400,"invalid_request");
     if (path=="/api/v1/auth/logout") {
@@ -86,6 +91,10 @@ awaitable<Reply> Server::route(const Request& req) {
 awaitable<Reply> Server::credential(const Request& req, Json& input) {
     const bool setup = req.path.ends_with("/setup"), login = req.path.ends_with("/login");
     const bool change = req.path.ends_with("/password");
+    const bool save = req.path=="/api/v1/config/save";
+    const bool control = req.path.starts_with("/api/v1/service/");
+    if (control && !service_.control_enabled()) co_return error(403,"control_disabled");
+    if (save && !settings_.editable()) co_return error(403,"config_readonly");
     if (!admin_ && !setup) co_return error(409,"setup_required");
     const int retry = attempts_.retry_after(req.ip);
     if (retry) {
@@ -94,7 +103,11 @@ awaitable<Reply> Server::credential(const Request& req, Json& input) {
         co_return out;
     }
     if (busy_) co_return error(409,"busy");
-    const auto valid = setup ? fields(input,{"username","password","setupCode"}) :
+    const auto valid = save ? input.size()==4 && input.contains("settings") &&
+        input.contains("password") && input.at("password").is_string() &&
+        input.contains("revision") && input.at("revision").is_string() &&
+        input.contains("token") && input.at("token").is_string() :
+        setup ? fields(input,{"username","password","setupCode"}) :
         login ? fields(input,{"username","password"}) :
         change ? fields(input,{"currentPassword","newPassword"}) : fields(input,{"password"});
     if (!valid) co_return error(400,"invalid_request");
@@ -114,6 +127,7 @@ awaitable<Reply> Server::credential(const Request& req, Json& input) {
     else ok = co_await on_worker(crypto_,[&]{return verify(*admin_,pass) && name==admin_->username;});
     if (!ok) {
         attempts_.failed(req.ip);
+        service_.log().warn("WebUI","管理员凭据核验失败");
         co_return error(403,"invalid_credentials");
     }
     attempts_.succeeded(req.ip);
@@ -124,6 +138,8 @@ awaitable<Reply> Server::credential(const Request& req, Json& input) {
         admin_ = std::move(updated);
         wipe(setup_);
         sessions_.clear();
+        if (setup) service_.log().info("WebUI","管理员初始化完成");
+        else service_.log().info("WebUI","管理员密码已更新");
         if (change) {
             auto out = state("");
             out.cookie = "";
@@ -131,6 +147,7 @@ awaitable<Reply> Server::credential(const Request& req, Json& input) {
         }
     }
     if (setup || login) {
+        if (login) service_.log().info("WebUI","管理员已登录");
         sessions_.revoke(req.token);
         const auto token = sessions_.issue();
         auto out = state(token);
@@ -139,6 +156,29 @@ awaitable<Reply> Server::credential(const Request& req, Json& input) {
     }
     if (sessions_.csrf(req.token).empty()) co_return error(401,"unauthorized");
     if (target!=service_.account()) co_return error(409,"binding_changed");
+    if (control) {
+        const bool restart = req.path.ends_with("/restart");
+        auto out = json({{"accepted",true},{"action",restart ? "restart" : "shutdown"}});
+        out.code = 202;
+        out.control = restart ? Control::Restart : Control::Shutdown;
+        if (!service_.prepare_stop()) co_return error(409,"busy");
+        draining_ = true;
+        if (restart) service_.log().info("Core","已接受管理员重启请求");
+        else service_.log().info("Core","已接受管理员关机请求");
+        co_return out;
+    }
+    if (save) {
+        if (input.at("revision")!=settings_.revision()) co_return error(409,"config_changed");
+        auto candidate = settings_;
+        const auto& token = input.at("token").get_ref<const std::string&>();
+        const bool saved = co_await on_worker(files_,[&] {
+            return candidate.save(input.at("settings"),token,target);
+        });
+        if (!saved) co_return error(400,"invalid_config");
+        settings_ = std::move(candidate);
+        service_.log().info("WebUI","运行配置已保存");
+        co_return json(settings_.view());
+    }
     const auto reason = co_await service_.unbind();
     if (!reason.empty()) co_return error(reason=="account_locked" ? 403 : 409,reason.c_str());
     wipe(cached_);

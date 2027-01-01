@@ -1,6 +1,7 @@
 <script setup lang="ts">
 export type IconName =
   | 'cat'
+  | 'power'
   | 'sun'
   | 'moon'
   | 'sparkle'
@@ -45,7 +46,10 @@ withDefaults(
     stroke-linejoin="round"
     aria-hidden="true"
   >
-    <template v-if="name === 'cat'">
+    <template v-if="name === 'power'">
+      <path d="M12 2v10M6 5.8a9 9 0 1 0 12 0" />
+    </template>
+    <template v-else-if="name === 'cat'">
       <path d="M5 10.5L3.8 4.6c-.1-.7.7-1.2 1.3-.8l4.3 2.9a9.5 9.5 0 0 1 5.2 0l4.3-2.9c.6-.4 1.4.1 1.3.8L19 10.5a7.2 7.2 0 0 1 1.2 4c0 4.1-3.7 7-8.2 7s-8.2-2.9-8.2-7c0-1.5.4-2.8 1.2-4Z" />
       <circle cx="9.2" cy="14" r="1" fill="currentColor" stroke="none" />
       <circle cx="14.8" cy="14" r="1" fill="currentColor" stroke="none" />

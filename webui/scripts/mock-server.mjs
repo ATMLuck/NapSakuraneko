@@ -8,11 +8,20 @@ import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const { version } = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'))
 const distDir = path.resolve(__dirname, '../dist')
 const port = Number(process.env.MOCK_PORT || 6960)
 const host = process.env.MOCK_HOST || '127.0.0.1'
 if (!['127.0.0.1', '::1'].includes(host)) throw Error('Mock server requires a loopback address')
 const initialScenario = process.env.MOCK_SCENARIO || 'qrReady'
+const seed = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../config/standalone.example.json'), 'utf8'))
+const { url, heartInterval, reconnectInterval, reconnectMaxInterval } = seed.network.websocketClients[0]
+const { snapshotRetentionDays, mappingRetentionDays } = seed.storage
+const defaults = { access: seed.access, logQrCode: seed.webui.logQrCode, limits: seed.limits,
+  connection: { url, heartInterval, reconnectInterval, reconnectMaxInterval },
+  storage: { snapshotRetentionDays, mappingRetentionDays } }
+let config = { editable: true, revision: crypto.randomBytes(16).toString('hex'),
+  settings: defaults, customToken: initialScenario==='ready', tokenConfigured: initialScenario==='ready', restartRequired: false }
 
 // 生成合成的 196x196 装饰占位图 PNG（非真实 QQ 二维码，仅用于测试版面）
 function buildSyntheticQrPng(variant = 0) {
@@ -120,7 +129,7 @@ function makeBaseStatus() {
     qqDisconnects: 0,
     qqRecoveries: 0,
     lastOfflineReason: '',
-    wsState: 'waiting_qq',
+    wsState: 'waiting_token',
     wsGeneration: 0,
     wsFailures: 0,
     heartbeatsQueued: 0,
@@ -318,6 +327,29 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: 'csrf' })
     }
 
+    if (url === '/api/v1/logs' && req.method === 'GET') {
+      return sendJson(res, 200, { controlEnabled: true, entries: [
+        { id: 1, time: Date.now() - 10000, source: 'Core', level: 'info', message: '模拟服务已启动' },
+        { id: 2, time: Date.now() - 5000, source: 'QQ', level: 'info', message: '收到消息',
+          chat: { direction: 'received', channel: 'private', text: '示例消息[图片]' } },
+      ] })
+    }
+    if (['/api/v1/service/restart', '/api/v1/service/shutdown'].includes(url) && req.method === 'POST') {
+      const body = await readJsonBody(req).catch(() => null)
+      if (!body || body.password !== state.password) return sendJson(res, 403, { error: 'invalid_credentials' })
+      state.sessions.clear()
+      return sendJson(res, 202, { accepted: true, action: url.split('/').pop() })
+    }
+    if (url === '/api/v1/config' && req.method === 'GET') return sendJson(res, 200, config)
+    if (url === '/api/v1/config/save' && req.method === 'POST') {
+      const body = await readJsonBody(req).catch(() => null)
+      if (!body || body.password !== state.password) return sendJson(res, 403, { error: 'invalid_credentials' })
+      if (body.revision !== config.revision) return sendJson(res, 409, { error: 'config_changed' })
+      const customToken = !!body.settings && (!!body.token || config.customToken)
+      config = { ...config, revision: crypto.randomBytes(16).toString('hex'), settings: body.settings ?? defaults,
+        customToken, tokenConfigured: customToken, restartRequired: customToken || !!body.settings }
+      return sendJson(res, 200, config)
+    }
     if (url === '/api/v1/status' && req.method === 'GET') {
       return sendJson(res, 200, makeBaseStatus())
     }
@@ -325,7 +357,7 @@ const server = http.createServer(async (req, res) => {
       const { boundUin: _u, accountLocked: _l, ...snap } = makeBaseStatus()
       return sendJson(res, 200, {
         ...snap,
-        version: '0.8.0',
+        version,
         directories: {
           runtime: { owned: true, private: true, accessible: true },
           state: { owned: true, private: true, accessible: true },

@@ -51,7 +51,8 @@ int main(int argc, char** argv) {
             return 2;
         }
         error = "Invalid configuration or unreadable token file. Check the account, network, access and limits.";
-        const auto cfg = ns::load_config(argv[3]);
+        ns::Settings settings;
+        auto cfg = ns::load_config(argv[3],&settings);
         const auto* client = std::getenv("NS_QQ_CLIENT");
         if (client && std::string_view(client) == "1" && !cfg.access)
             throw std::runtime_error("client access settings required");
@@ -67,6 +68,7 @@ int main(int argc, char** argv) {
         if (!std::filesystem::equivalent(state, root)) state_lock.emplace(state);
         error = "State database unavailable. Check account binding, schema and write access.";
         ns::Store store(cfg.database, cfg.self, ns::now(), cfg.snapshots, cfg.mappings);
+        settings.exclude_bound_account(cfg,store.account());
         error = "Service startup or runtime failure. Check sockets, TLS and media directory.";
         auto path = root / "bridge.sock";
         auto admin_path = root / "admin.sock";
@@ -75,12 +77,16 @@ int main(int argc, char** argv) {
         boost::asio::io_context io(1);
         ns::Service service(io, cfg, store, path.string());
         ns::Admin admin(io, admin_path.string(), service);
+        boost::asio::signal_set signals(io, SIGTERM, SIGINT);
+        auto command = ns::web::Control::None;
         std::optional<ns::web::Server> web;
         if (cfg.web.enable) {
             error = "WebUI startup failed. Check listen address, port, setup secret and administrator record.";
-            web.emplace(io,service,cfg.web,store.administrator());
+            web.emplace(io,service,cfg.web,store.administrator(),std::move(settings),[&](ns::web::Control action) {
+                command = action;
+                signals.cancel();
+            });
         }
-        boost::asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&](auto, auto) {
             if (web) web->stop();
             admin.stop();
@@ -91,7 +97,9 @@ int main(int argc, char** argv) {
         io.run();
         std::filesystem::remove(path);
         std::filesystem::remove(admin_path);
-        return 0;
+        // start-probe owns both processes. Only this core exit code requests a
+        // full restart. The desktop's exit 75 remains reserved for unbinding.
+        return command == ns::web::Control::Restart ? 76 : 0;
     } catch (const std::exception&) {
         std::cerr << error << '\n';
         return 1;

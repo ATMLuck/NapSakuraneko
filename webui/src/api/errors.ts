@@ -40,6 +40,26 @@ export interface ErrorPresentation {
 }
 
 const ERROR_CATALOG: Record<ClientErrorCode, ErrorPresentation> = {
+  control_disabled: {
+    title: '当前实例不支持服务控制',
+    detail: '请使用客户端镜像的正常部署模式。受限联调期间禁用重启和关机。',
+    tone: 'warning',
+  },
+  invalid_config: {
+    title: '配置未通过校验',
+    detail: '请检查连接地址、令牌格式、名单和各项范围。当前配置未更改。',
+    tone: 'warning',
+  },
+  config_changed: {
+    title: '配置已更新',
+    detail: '请重新读取最新配置后再编辑，避免覆盖其他页面的更改。',
+    tone: 'warning',
+  },
+  config_readonly: {
+    title: '当前配置为只读',
+    detail: '文件模式和受限联调模式禁止通过 WebUI 修改配置。',
+    tone: 'info',
+  },
   invalid_request: {
     title: '请求格式无效',
     detail: '请求参数或字段结构不被服务端接受，请刷新页面后重试。',

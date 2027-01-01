@@ -39,6 +39,39 @@ describe('api client', () => {
     expect(headers.get('X-NS-CSRF')).toBe(csrf)
   })
 
+  it('validates log entries and rejects mismatched control acknowledgements without retries', async () => {
+    const request = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', request)
+    const entry = { id: 1, time: 1000, source: 'QQ', level: 'info', message: 'event',
+      chat: { channel: 'private', direction: 'received', text: '[图片]' } }
+    request.mockResolvedValueOnce(jsonResponse({ controlEnabled: true, entries: [entry] }))
+    expect((await api.getLogs()).entries).toEqual([entry])
+    request.mockResolvedValueOnce(jsonResponse({ controlEnabled: true, entries: [{ ...entry, chat: {} }] }))
+    await expect(api.getLogs()).rejects.toMatchObject({ code: 'unexpected_response' })
+    request.mockResolvedValueOnce(jsonResponse({ accepted: true, action: 'shutdown' }, 202))
+    await expect(api.service('restart', 'example', 'csrf')).rejects.toMatchObject({ code: 'unexpected_response' })
+    request.mockResolvedValueOnce(jsonResponse({ accepted: true, action: 'restart' }, 200))
+    await expect(api.service('restart', 'example', 'csrf')).rejects.toMatchObject({ code: 'unexpected_response' })
+    request.mockResolvedValueOnce(jsonResponse({ accepted: true, action: 'restart' }, 202))
+    expect((await api.service('restart', 'example', 'csrf')).accepted).toBe(true)
+    expect(request).toHaveBeenCalledTimes(5)
+    expect(request).toHaveBeenLastCalledWith('/api/v1/service/restart', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ password: 'example' }),
+    }))
+  })
+
+  it('distinguishes readonly from incomplete config and stale revisions', async () => {
+    const request = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', request)
+    request.mockResolvedValueOnce(jsonResponse({ editable: false }))
+    expect(await api.getConfig()).toEqual({ editable: false })
+    request.mockResolvedValueOnce(jsonResponse({ editable: true, settings: {} }))
+    await expect(api.getConfig()).rejects.toMatchObject({ code: 'unexpected_response' })
+    request.mockResolvedValueOnce(jsonResponse({ error: 'config_changed' }, 409))
+    await expect(api.saveConfig({ revision: '0'.repeat(32), settings: null, password: '', token: '' }, 'csrf'))
+      .rejects.toMatchObject({ code: 'config_changed' })
+  })
+
   it('parses Retry-After on 429 rate_limited and preserves error code on 504 outcome_unknown', async () => {
     const fetchMock = vi.fn<typeof fetch>()
     vi.stubGlobal('fetch', fetchMock)

@@ -12,11 +12,12 @@
 namespace ns {
 using Generation = std::uint64_t;
 class Wire;
+class RuntimeLog;
 
 // All calls and completions run on the service's single network executor.
 class Reverse {
 public:
-    Reverse(boost::asio::io_context& io, const Config& cfg);
+    Reverse(boost::asio::io_context& io, const Config& cfg, RuntimeLog& log);
     std::function<boost::asio::awaitable<void>(std::string)> on_frame;
     std::function<std::string(bool)> meta;
     void online(bool value);
@@ -42,6 +43,7 @@ private:
     bool space(std::size_t bytes) const;
     boost::asio::io_context& io_;
     const Config& cfg_;
+    RuntimeLog& log_;
     boost::asio::ssl::context ssl_;
     boost::asio::steady_timer retry_, heartbeat_;
     std::shared_ptr<Wire> wire_;

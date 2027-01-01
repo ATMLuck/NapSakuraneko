@@ -4,7 +4,7 @@ import BrandIcon from './BrandIcon.vue'
 import { useTheme } from '../composables/useTheme'
 import type { Status } from '../api/types'
 
-export type ConsoleTab = 'overview' | 'doctor' | 'security'
+export type ConsoleTab = 'overview' | 'doctor' | 'security' | 'config' | 'logs'
 
 const props = defineProps<{
   authenticated: boolean
@@ -21,8 +21,10 @@ const emit = defineEmits<{
 
 const { theme, motionEnabled, toggleTheme, toggleMotion } = useTheme()
 
-const navItems: { id: ConsoleTab; label: string; icon: 'home' | 'pulse' | 'shield' }[] = [
+const navItems: { id: ConsoleTab; label: string; icon: 'home' | 'pulse' | 'shield' | 'server' | 'folder' }[] = [
   { id: 'overview', label: '总览与登录', icon: 'home' },
+  { id: 'config', label: '运行配置', icon: 'server' },
+  { id: 'logs', label: '运行日志', icon: 'folder' },
   { id: 'doctor', label: 'Doctor 诊断', icon: 'pulse' },
   { id: 'security', label: '账号与安全', icon: 'shield' },
 ]
@@ -198,7 +200,7 @@ const liveBadge = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 10px 16px;
+  padding: 10px 10px;
   border: none;
   border-radius: 12px;
   background: transparent;
@@ -288,7 +290,7 @@ const liveBadge = computed(() => {
   border-color: color-mix(in srgb, var(--bright) 30%, var(--line));
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1220px) {
   .header-nav,
   .header-pill {
     display: none;
@@ -315,6 +317,9 @@ const liveBadge = computed(() => {
   }
   .mobile-nav-btn {
     padding-inline: 4px;
+    font-size: 0.78rem;
+    flex-direction: column;
+    gap: 2px;
   }
   .admin-chip {
     display: none;
@@ -325,6 +330,14 @@ const liveBadge = computed(() => {
 }
 
 @media (max-width: 359px) {
+  .mobile-nav {
+    gap: 1px;
+    padding-inline: 4px;
+  }
+  .mobile-nav-btn {
+    padding-inline: 0;
+    font-size: 0.71rem;
+  }
   .brand-mark, .mobile-nav-btn svg {
     display: none;
   }

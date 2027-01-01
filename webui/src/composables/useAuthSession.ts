@@ -1,9 +1,9 @@
 import { computed, ref } from 'vue'
 import { api } from '../api/client'
 import { isAbortError, presentError } from '../api/errors'
-import type { AuthState } from '../api/types'
+import type { AuthState, ServiceAction } from '../api/types'
 
-export type AuthPhase = 'loading' | 'offline' | 'setup' | 'login' | 'authenticated'
+export type AuthPhase = 'loading' | 'offline' | 'setup' | 'login' | 'authenticated' | ServiceAction
 
 const EMPTY_AUTH: AuthState = {
   initialized: false,
@@ -131,6 +131,14 @@ export async function syncSessionAfterCsrfError(): Promise<boolean> {
 
 export function clearAuthNotice(): void {
   noticeMessage.value = ''
+}
+
+export function beginServiceTransition(action: ServiceAction) {
+  ++stateSeq
+  stateController?.abort()
+  session.value = { ...EMPTY_AUTH }
+  phase.value = action
+  notifySessionCleared()
 }
 
 export function useAuthSession() {

@@ -2,6 +2,7 @@
 #include "media/images.hpp"
 #include <jpeglib.h>
 #include "runtime/config.hpp"
+#include "runtime/log.hpp"
 #include "runtime/trial.hpp"
 #include "storage/store.hpp"
 #include "webui/server.hpp"
@@ -21,6 +22,33 @@ const Peer group{Channel::Group, "30001", "native-peer"};
 Message sample(std::string native = "9007199254740993") {
     return {group, std::move(native), start, {"20001","林","小林","member"},
             {{Segment::Mention,self},{Segment::Text," /ping"}}};
+}
+
+TEST(RuntimeLog, PrivatePreviewAndLifecycle) {
+    RuntimeLog log;
+    auto message = sample();
+    message.segments.push_back({Segment::Image,"not-for-display"});
+    log.message(1,false,message,true);
+    log.message(2,true,message,false);
+    auto rows = log.entries();
+    ASSERT_EQ(rows.size(),2U);
+    EXPECT_EQ(rows[0]["chat"]["text"],"[@] /ping[图片]");
+    EXPECT_FALSE(rows[1].contains("chat"));
+    EXPECT_EQ(rows.dump().find("not-for-display"),std::string::npos);
+    EXPECT_EQ(rows.dump().find("native-peer"),std::string::npos);
+    log.forget(1);
+    EXPECT_EQ(log.entries().size(),1U);
+    message.segments = {{Segment::Text,std::string(1023,'a') + "🌸"}};
+    log.message(3,true,message,true);
+    rows = log.entries();
+    EXPECT_EQ(rows[1]["chat"]["text"],std::string(1023,'a') + "…");
+    log.clear_messages();
+    EXPECT_EQ(log.entries().size(),1U);
+    for (int i=0;i<205;++i) log.info("Core","test");
+    rows = log.entries();
+    ASSERT_EQ(rows.size(),200U);
+    EXPECT_EQ(rows.front()["id"],9);
+    EXPECT_EQ(rows.back()["id"],208);
 }
 
 TEST(Codec, PreciseEchoAndIntegerBoundaries) {

@@ -3,17 +3,19 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const secret = () => randomBytes(16).toString('hex')
 const name = 'ns-browser-' + secret().slice(0, 12)
 const tmpfs = ':uid=11001,gid=11001,mode=0700,size=16m'
 const fixture = spawn('docker', ['run', '--rm', '-i', '--name', name, '--read-only',
   '--cap-drop=ALL', '--security-opt=no-new-privileges', '--log-driver=none',
   '--tmpfs', '/tmp'+tmpfs, '--tmpfs', '/run/secrets'+tmpfs,
-  '-p', '127.0.0.1::6960', 'napsakuraneko/webui-test:0.8.0'], {stdio:['pipe','pipe','inherit']})
+  '-p', '127.0.0.1::6960', 'napsakuraneko/webui-test:' + version], {stdio:['pipe','pipe','inherit']})
 const exited = once(fixture,'exit')
 const lines = createInterface({input:fixture.stdout})[Symbol.asyncIterator]()
 async function send(command) {
@@ -134,11 +136,62 @@ try {
     await send('online')
     await visible('QQ 已在线并完成身份核验')
     await visible('ready=false')
-    await visible('反向 WS 已连通 AstrBot')
+    await visible('等待配置 OneBot 令牌')
+    await fits()
+    stage('managed settings, input validation, saved scope and credential clearing')
+    await button('运行配置').click()
+    await page.waitForURL(origin+'/config')
+    await fill('config-groups','1234,1234')
+    await fill('config-password',password)
+    await submit()
+    await visible('群聊名单包含重复号码')
+    await fill('config-groups','1234')
+    const tokenInput=page.locator('#config-token')
+    await visible('未配置 · 暂不连接')
+    assert(await tokenInput.inputValue()==='')
+    await button('生成随机令牌').click()
+    const generated=await tokenInput.inputValue()
+    assert(/^[0-9a-f]{64}$/.test(generated))
+    await button('生成随机令牌').click()
+    assert(generated!==await tokenInput.inputValue())
+    assert.equal(await tokenInput.getAttribute('type'),'password')
+    await button('显示令牌').click()
+    assert.equal(await tokenInput.getAttribute('type'),'text')
+    await button('隐藏令牌').click()
+    // Keep the real system clipboard untouched.
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
+      writeText: async text=>{ if (document.querySelector('#config-token').value!==text) throw Error('mismatch') }
+    }}))
+    await button('复制令牌').click()
+    await visible('已复制，请在 OneBot 对端手动填写相同令牌')
+    await fits()
+    await submit()
+    await visible('已保存，等待重启')
+    assert.equal(await page.locator('#config-password').inputValue(),'')
+    assert.equal(await page.locator('#config-token').inputValue(),'')
+    await page.locator('details summary').click()
+    await fits()
+    await page.reload()
+    await visible('已保存的配置尚未生效')
+    await visible('已配置 · 留空保留')
+    assert(await tokenInput.inputValue()==='')
+    assert.equal(await page.locator('#config-groups').inputValue(),'1234')
+    stage('mobile logs, filters and cancelled shutdown')
+    await button('运行日志').click()
+    await page.waitForURL(origin+'/logs')
+    await visible('运行配置已保存')
+    await button('收发消息').click()
+    await visible('暂无符合条件的日志')
+    await button('全部').click()
+    await button('关机').click()
+    await fill('control-password',password)
+    await fits()
+    await button('取消').click()
     await fits()
     stage('diagnostics, password change and login')
     await button('Doctor 诊断').click()
     await visible('目录所有权与权限体检')
+    await page.getByText(version,{exact:true}).waitFor()
     await visible('发送回执')
     await fits()
     const reads=doctorReads
@@ -156,8 +209,29 @@ try {
     await login()
     await visible('QQ 已在线并完成身份核验')
     stage('restart, saved account confirmation, mismatch')
+    await button('运行日志').click()
+    await button('重启').click()
+    assert.equal(await page.locator('#control-password').inputValue(),'')
+    await fill('control-password',secret())
+    await button('确认重启').click()
+    await visible('管理员账号、密码或初始化引导码不正确')
+    await fill('control-password',replacement)
+    await button('确认重启').click()
+    await visible('已接受重启请求')
     await send('restart')
     await login()
+    await button('运行配置').click()
+    await page.locator('#config-groups').waitFor()
+    assert.equal(await page.locator('#config-groups').inputValue(),'1234')
+    assert.equal(await page.getByText('已保存的配置尚未生效',{exact:false}).count(),0)
+    await fits()
+    await button('恢复默认').click()
+    await fill('config-password',replacement)
+    await button('确认恢复默认').click()
+    await visible('已保存，等待重启')
+    await visible('未配置 · 暂不连接')
+    assert.equal(await page.locator('#config-groups').inputValue(),'')
+    await overview()
     await page.route('**/api/v1/qq/login/continue',route=>route.fulfill({
       status:409, json:{error:'login_unavailable'}
     }),{times:1})
@@ -179,6 +253,17 @@ try {
     await visible('检测到 QQ 身份冲突')
     await send('online')
     await visible('QQ 已在线并完成身份核验')
+    await visible('OneBot 反向 WS 已连接')
+    stage('authenticated message preview, inert HTML and privacy toggle')
+    await send('preview')
+    await button('运行日志').click()
+    await button('收发消息').click()
+    await visible('<img src=x> 🌸')
+    assert.equal(await page.locator('.entries img').count(),0)
+    await fits()
+    await button('隐藏正文').click()
+    await visible('[正文已隐藏]')
+    assert.equal(await page.getByText('<img src=x>',{exact:false}).count(),0)
     stage('administrator recheck, unbind, reset, account lock, logout')
     await security()
     await button('解绑当前 QQ 账号').click()
@@ -213,7 +298,13 @@ try {
     assert(await page.locator('button[type="submit"]').isDisabled())
     await button('安全登录控制台').waitFor()
     process.env.NS_API_TARGET=origin
-    const dev=await createServer({server:{port:0,host:'127.0.0.1',open:false},logLevel:'error'})
+    // This short-lived server only proxies HTTP. An unused dependency scan
+    // can still be running when the proxy test closes the server.
+    const dev=await createServer({
+      server:{port:0,host:'127.0.0.1',open:false},
+      optimizeDeps:{noDiscovery:true},
+      logLevel:'error',
+    })
     try {
       await dev.listen()
       const local='http://127.0.0.1:'+dev.httpServer.address().port
@@ -225,6 +316,15 @@ try {
       assert.equal(result.status,200)
       assert((await result.json()).authenticated)
     } finally { await dev.close() }
+    stage('authenticated shutdown without replay')
+    await login()
+    await button('运行日志').click()
+    await button('关机').click()
+    await fill('control-password',replacement)
+    await button('确认关机').click()
+    await visible('已接受关机请求')
+    await send('shutdown')
+    assert.equal(await page.locator('.entries').count(),0)
     assert.equal(faults,0)
     console.log('Browser integration passed')
   } catch (error) {

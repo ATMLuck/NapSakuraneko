@@ -12,6 +12,7 @@
 #include <set>
 
 namespace ns {
+class RuntimeLog;
 using Deadline = std::chrono::steady_clock::time_point;
 struct Result {
     Error error = Error::Unavailable;
@@ -30,6 +31,7 @@ class Bridge {
         bool quick_login{};
     };
     boost::asio::io_context& io_;
+    RuntimeLog& log_;
     Local::acceptor server_;
     boost::asio::steady_timer write_deadline_;
     const std::string& self_;
@@ -56,7 +58,8 @@ class Bridge {
     boost::asio::awaitable<void> accept();
     boost::asio::awaitable<void> read(std::shared_ptr<Socket> s);
 public:
-    Bridge(boost::asio::io_context& io, const Config& config, const std::string& path);
+    Bridge(boost::asio::io_context& io, const Config& config, const std::string& path, RuntimeLog& log);
+    bool binding() const { return binding_; }
     std::function<void(bool mismatch, std::string nickname)> changed;
     std::function<void(const Json&, bool recall)> incoming;
     std::function<boost::asio::awaitable<void>(const std::string&)> bind_account;

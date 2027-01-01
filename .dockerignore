@@ -14,6 +14,11 @@
 !deploy/*.sh
 !deploy/*.Dockerfile
 !deploy/*.txt
+!deploy/compose.quick.yaml
+!deploy/seccomp-qq.json
+!config/
+config/**
+!config/standalone.example.json
 
 # Only production inputs and unit tests. Keep local tooling, secrets and builds out.
 !webui/

@@ -1,0 +1,53 @@
+{
+  "configVersion": 2,
+  "account": {
+    "expectedUin": ""
+  },
+  "webui": {
+    "enable": true,
+    "listen": "0.0.0.0",
+    "port": 6960,
+    "publicUrl": "",
+    "staticDir": "/usr/share/napsakuraneko/webui",
+    "sessionIdleSeconds": 7200,
+    "sessionMaxSeconds": 43200,
+    "logQrCode": true
+  },
+  "network": {
+    "websocketClients": [
+      {
+        "enable": true,
+        "name": "astrbot",
+        "url": "ws://astrbot:6199/ws",
+        "messagePostFormat": "array",
+        "reportSelfMessage": false,
+        "tokenFile": "",
+        "heartInterval": 30000,
+        "reconnectInterval": 3000,
+        "reconnectMaxInterval": 60000,
+        "verifyCertificate": true,
+        "debug": false
+      }
+    ]
+  },
+  "storage": {
+    "database": "/var/lib/napsakuraneko/state.db",
+    "snapshotRetentionDays": 7,
+    "mappingRetentionDays": 30
+  },
+  "limits": {
+    "maxFrameBytes": 16777216,
+    "maxImageBytes": 8388608,
+    "queueItems": 256,
+    "queueBytes": 33554432,
+    "queryTimeoutMs": 5000,
+    "sendTimeoutMs": 15000,
+    "imageTimeoutMs": 60000
+  },
+  "access": {
+    "allowAllPrivate": false,
+    "allowAllGroups": false,
+    "privateUins": [],
+    "groupUins": []
+  }
+}

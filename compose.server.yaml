@@ -1,10 +1,9 @@
-# Stage E4 server deployment Compose file (client + optional paired AstrBot).
-# Default topology connects `client` to an existing external AstrBot network.
-# Pass `--profile pair` to launch a dedicated AstrBot service alongside `client`.
+# External configuration deployment. By default, napsakuraneko joins an
+# existing external AstrBot network. Use --profile pair to also start AstrBot.
 # For authorized temporary validation rounds, layer `-f compose.client.test.yaml` last.
 services:
-  client:
-    container_name: ${COMPOSE_PROJECT_NAME:-napsakuraneko}-client
+  napsakuraneko:
+    container_name: napsakuraneko
     image: ${NS_CLIENT_IMAGE:-napsakuraneko:1.0.0}
     build:
       context: .
@@ -21,7 +20,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-      - seccomp=${NS_SECCOMP_PROFILE:-./.temp/seccomp-qq.json}
+      - seccomp=${NS_SECCOMP_PROFILE:-./deploy/seccomp-qq.json}
     shm_size: 512m
     ulimits:
       core: 0

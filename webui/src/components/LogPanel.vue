@@ -164,7 +164,7 @@ onUnmounted(() => {
         <p>QQ 将断开，所有管理员需要重新登录。保留配置、绑定和数据卷，AstrBot 继续运行。</p>
         <p class="banner" :class="restart ? 'banner-info' : 'banner-warn'">
           {{ restart ? '重启后会加载已保存的配置，可能需要重新确认 QQ 登录。' :
-            '关机后 WebUI 将不可用。使用配套编排时，需在部署目录执行 docker compose start client 恢复。' }}
+            '关机后 WebUI 将不可用。使用配套编排时，需在部署目录执行 docker compose start napsakuraneko 恢复。' }}
         </p>
         <label class="field-label" for="control-password">管理员密码</label>
         <input id="control-password" v-model="password" type="password" autofocus required

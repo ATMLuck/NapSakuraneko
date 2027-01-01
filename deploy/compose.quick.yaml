@@ -24,7 +24,8 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  client:
+  napsakuraneko:
+    container_name: napsakuraneko
     image: ${NS_CLIENT_IMAGE:-napsakuraneko:quick}
     platform: linux/amd64
     init: true

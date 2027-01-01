@@ -1,6 +1,6 @@
 # Windows helper for terminals that render UTF-8 half blocks with gaps.
 # Read only the Docker stdout log. No admin socket, HTTP calls, login actions or files.
-param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')][string]$Container = 'napsakuraneko-d')
+param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')][string]$Container = 'napsakuraneko')
 
 Add-Type -AssemblyName System.Drawing
 

@@ -1,6 +1,7 @@
-# Overlay for a single interactive check. Do not use the persistent state volume.
+# Apply last, on top of compose.server.yaml, for one authorized validation round.
 services:
-  client:
+  napsakuraneko:
+    restart: "no"
     environment:
       NS_CLIENT_SETUP: ${NS_TEST_MODE:-interactive}
       NS_VALIDATION_ONLY: "1"

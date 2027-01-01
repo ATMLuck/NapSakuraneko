@@ -46,7 +46,7 @@ onUnmounted(() => {
     <h1>{{ action === 'restart' ? '已接受重启请求' : '已接受关机请求' }}</h1>
     <p v-if="action === 'shutdown'">
       NapSakuraneko 将停止，数据卷保留。需要再次使用时，请在部署目录执行
-      <code>docker compose start client</code> 后重新连接。
+      <code>docker compose start napsakuraneko</code> 后重新连接。
     </p>
     <p v-else-if="checking">正在等待管理服务恢复，随后会自动返回登录页。</p>
     <p v-else>暂未确认管理服务恢复。请检查客户端容器的状态和日志。</p>

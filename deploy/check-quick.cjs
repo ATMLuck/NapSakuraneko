@@ -24,7 +24,7 @@ function run(bin, args, input) {
 const compose = (...args) => run('docker', ['compose','-p',name,'-f','compose.yaml','-f','offline.yaml',...args])
 const check = async () => {
   for(let n=0; n<20; n++) {
-    const s=JSON.parse(compose('exec','-T','client','napsakuraneko','status','--json'))
+    const s=JSON.parse(compose('exec','-T','napsakuraneko','napsakuraneko','status','--json'))
     assert(s.wsState==='waiting_token' && s.wsFailures===0 && s.wsGeneration===0)
     assert(s.live && s.webuiEnabled && !s.online && !s.ready && !s.access.validation &&
       !s.access.privateCount && !s.access.groupCount && !s.access.allowAllGroups && !s.access.allowAllPrivate)
@@ -32,7 +32,7 @@ const check = async () => {
     assert(n<19,'QQ IPC did not connect')
     await delay(1000)
   }
-  compose('exec','-T','client','bash','-ec',`
+  compose('exec','-T','napsakuraneko','bash','-ec',`
 test ! -e /run/secrets/onebot_token
 exec 3<>/dev/tcp/127.0.0.1/6960
 printf 'GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3
@@ -41,6 +41,7 @@ grep -q '"live":true' <&3
 }
 async function checkPair() {
   const plan = JSON.parse(compose('--profile','pair','config','--format','json'))
+  assert.deepEqual(Object.keys(plan.services).sort(),['astrbot','napsakuraneko'])
   const bot = plan.services.astrbot
   assert(!bot.command && !bot.entrypoint && !bot.environment && !bot.ports?.length)
   assert(bot.volumes.length===1 && bot.volumes[0].target==='/AstrBot/data')
@@ -61,7 +62,7 @@ async function checkControls() {
   console.log('Checking restart, clean shutdown and operator recovery')
   const botId = pair ? compose('--profile','pair','ps','-q','astrbot').toString().trim() : ''
   fs.writeFileSync(path.join(cwd,'controls.yaml'), `services:
-  client:
+  napsakuraneko:
     restart: on-failure
     logging: !override {driver: json-file, options: {max-size: "1m", max-file: "1"}}
     tmpfs:
@@ -79,11 +80,11 @@ async function checkControls() {
 `)
   const test=(...args)=>compose('-f','controls.yaml',...args)
   const plan=JSON.parse(test('config','--format','json'))
-  assert(plan.networks.default.internal && !plan.services.client.ports?.length)
-  assert(plan.services.client.restart==='on-failure' && plan.services.client.logging.driver==='json-file')
-  test('up','-d','--no-build','--pull','never','--wait','--wait-timeout','90','client')
+  assert(plan.networks.default.internal && !plan.services.napsakuraneko.ports?.length)
+  assert(plan.services.napsakuraneko.restart==='on-failure' && plan.services.napsakuraneko.logging.driver==='json-file')
+  test('up','-d','--no-build','--pull','never','--wait','--wait-timeout','90','napsakuraneko')
   await check()
-  const id=test('ps','-q','client').toString().trim()
+  const id=test('ps','-q','napsakuraneko').toString().trim()
   assert(/^[a-f0-9]{64}$/.test(id))
   const exec=(cmd,input)=>run('docker',['exec','-i',id,'bash','-ec',cmd],input).toString()
   const password=randomBytes(20).toString('hex')
@@ -133,8 +134,8 @@ async function checkControls() {
   assert(output.includes('已接受管理员重启请求') && output.includes('已接受管理员关机请求'))
   assert.equal(output.split('核心服务已启动').length,3)
   if (pair) assert(botId && botId===compose('--profile','pair','ps','-q','astrbot').toString().trim())
-  test('start','client')
-  test('up','-d','--no-build','--pull','never','--wait','--wait-timeout','90','client')
+  test('start','napsakuraneko')
+  test('up','-d','--no-build','--pull','never','--wait','--wait-timeout','90','napsakuraneko')
   await check()
   assert(http('auth/login',identity).authenticated)
 }
@@ -146,20 +147,27 @@ async function main() {
     for (const [file,source] of [['compose.yaml','compose.quick.yaml'],['seccomp-qq.json','seccomp-qq.json']]) {
       assert(fs.readFileSync(path.join(cwd,file)).equals(fs.readFileSync(path.join(__dirname,source))), 'Rebuild the image first')
     }
+    const defaults=JSON.parse(run('docker',['compose','-f','compose.yaml','config','--format','json']))
+    assert.deepEqual(Object.keys(defaults.services),['napsakuraneko'])
+    assert.equal(defaults.services.napsakuraneko.container_name,'napsakuraneko')
+    // A separate Compose project alone cannot isolate an explicit container name.
     fs.writeFileSync(path.join(cwd,'offline.yaml'), `networks:
   default:
     internal: true
 services:
-  client: &offline
+  astrbot: &offline
     restart: "no"
     logging: !override {driver: none}
     ports: !override []
-  astrbot: *offline
+  napsakuraneko:
+    <<: *offline
+    container_name: ${name}-napsakuraneko
 `)
     const plan=JSON.parse(compose('config','--format','json'))
-    assert(plan.networks.default.internal && Object.keys(plan.services).length===1 && plan.services.client && !plan.services.client.depends_on)
+    assert.equal(plan.services.napsakuraneko.container_name,name+'-napsakuraneko')
+    assert(plan.networks.default.internal && Object.keys(plan.services).length===1 && plan.services.napsakuraneko && !plan.services.napsakuraneko.depends_on)
     assert(Object.values(plan.volumes).every(v=>!v.external && v.name.startsWith(name+'_')))
-    assert(plan.services.client.volumes.length===2 && !plan.volumes.onebot_secret)
+    assert(plan.services.napsakuraneko.volumes.length===2 && !plan.volumes.onebot_secret)
     for(const service of Object.values(plan.services)) {
       assert(!service.build && !service.ports?.length && service.logging.driver==='none')
       assert(service.volumes.every(v => v.type==='volume'))
@@ -171,11 +179,11 @@ services:
     await check()
     console.log('Checking persistence after recreate')
     const marker='/var/lib/napsakuraneko/.standalone-check'
-    compose('exec','-T','client','touch',marker)
+    compose('exec','-T','napsakuraneko','touch',marker)
     compose('down','--timeout','12')
     up()
     await check()
-    compose('exec','-T','client','test','-f',marker)
+    compose('exec','-T','napsakuraneko','test','-f',marker)
     if (pair) await checkPair()
     await checkControls()
     console.log('Standalone deployment passed')

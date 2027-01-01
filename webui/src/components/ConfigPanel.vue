@@ -236,7 +236,7 @@ onUnmounted(() => { controller.abort(); clearSecrets() })
           {{ busy ? '处理中…' : resetting ? '确认恢复默认' : '保存配置' }}
         </button>
       </div>
-      <p>保存后重启 client 生效。重新读取会丢弃未保存的编辑。</p>
+      <p>保存后重启 NapSakuraneko 生效。重新读取会丢弃未保存的编辑。</p>
     </form>
     <p v-if="error" class="banner banner-danger" role="alert">{{ error }}</p>
     <p v-if="notice" class="banner banner-info" role="status">{{ notice }}</p>

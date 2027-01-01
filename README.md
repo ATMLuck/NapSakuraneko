@@ -239,7 +239,11 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
 
 ## 部署与配置概览
 
+两种部署的 Compose 服务名和容器名均为 `napsakuraneko`。可用 `docker logs napsakuraneko` 查看日志，或在独立部署目录运行 `docker compose logs napsakuraneko`。同一 Docker 引擎内已停止的同名容器也会占用该名称。
+
 项目面向 **Linux `x86_64` Docker Engine + Docker Compose v2** 部署（Windows 环境建议通过 WSL2 + Docker Desktop 运行 Linux 容器）。
+
+**旧服务改名**　旧清单若使用 `client`，先在旧项目内停止该服务并备份数据，确认挂载后使用旧清单执行 `docker compose rm client` 移除已停止的旧容器，保留数据卷。文件模式的命令需带原来的 `-f` 和项目参数。换用新清单后保持项目名、网络和卷名不变，核对 `config` 再启动。不要让新旧服务同时挂载同一资料卷。
 
 ### 新部署 · 独立启动
 
@@ -255,12 +259,12 @@ docker compose up -d --no-build --pull never --wait
 docker compose ps
 ```
 
-1. 在可信终端查看 `docker compose logs client` 获取引导码，访问 [NapSakuraneko](http://127.0.0.1:6960/) 创建管理员。日志可能包含二维码和引导码，请勿转发。远程可使用 SSH 本地端口转发。
+1. 在可信终端查看 `docker compose logs napsakuraneko` 获取引导码，访问 [NapSakuraneko](http://127.0.0.1:6960/) 创建管理员。日志可能包含二维码和引导码，请勿转发。远程可使用 SSH 本地端口转发。
 2. [独立默认配置](config/standalone.example.json)允许直接登录 QQ。私聊和群聊名单为空，全量关闭。初始没有 OneBot 令牌，反向 WS 保持 `waiting_token`，不会连接任何对端。
-3. 需要接入 OneBot 应用时，在「运行配置」输入对端的反向 WS 地址及令牌，或点击「生成随机令牌」并在保存前复制到对端。填写需要开放的名单。保存后在「运行日志」点击「重启」，也可以在部署目录执行 `docker compose restart client`，重启前仍使用原有权限。新打开的令牌框始终为空，已有令牌时留空保留，更换地址须填写新令牌。
+3. 需要接入 OneBot 应用时，在「运行配置」输入对端的反向 WS 地址及令牌，或点击「生成随机令牌」并在保存前复制到对端。填写需要开放的名单。保存后在「运行日志」点击「重启」，也可以在部署目录执行 `docker compose restart napsakuraneko`，重启前仍使用原有权限。新打开的令牌框始终为空，已有令牌时留空保留，更换地址须填写新令牌。
 4. 按需启动独立的 [AstrBot](http://127.0.0.1:16185/)，在同一目录运行 `docker compose --profile pair up -d --no-build --pull never --wait`。此选项需要本地已有清单指定的 AstrBot 镜像，也可设 `NS_ASTRBOT_IMAGE` 指向本地标签。NapSakuraneko 不写入 AstrBot 配置。请在 AstrBot 自行添加 OneBot v11 平台，监听 `0.0.0.0:6199`，令牌两端保持一致。此时客户端可用 `ws://astrbot:6199/ws`。
 5. 「运行日志」可筛选接收、发送和异常事件，查看最近 200 条运行记录。消息正文只在管理员页面预览，媒体使用占位符。日志预览最多保留 30 分钟，撤回后移除，解绑或重启清空。`docker logs` 输出收发结果，不含聊天正文，仍需保护引导码和登录二维码。
-6. 「运行日志」中的「重启」和「关机」需复核管理员密码，仅影响客户端。关机后执行 `docker compose start client` 恢复。请同步更新 Compose 清单，客户端使用 `restart: on-failure`，旧的 `unless-stopped` 会在关机后自动重启。主机或 Docker 重启后请手动启动客户端。
+6. 「运行日志」中的「重启」和「关机」需复核管理员密码，仅影响客户端。关机后执行 `docker compose start napsakuraneko` 恢复。请同步更新 Compose 清单，客户端使用 `restart: on-failure`，旧的 `unless-stopped` 会在关机后自动重启。主机或 Docker 重启后请手动启动客户端。
 7. 停机使用 `docker compose down`。启用双容器时使用 `docker compose --profile pair down`。请保留数据卷，避免执行 `down -v`。管理端口仅绑定回环，可设置 `NS_WEBUI_PORT` 和 `NS_ASTRBOT_PORT`。OneBot 端口不对外发布。
 
 从源码构建时，先按 [准备脚本](deploy/prepare.ps1)准备固定版本的 Linux QQ 安装包，在项目根目录执行以下命令。第二条命令用 Node 断网验证独立启动和保卷重建，可加 `--pair` 检查可选 AstrBot 的平台仍为空。测试使用独立临时卷，不登录 QQ。
@@ -274,8 +278,8 @@ node deploy/check-quick.cjs
 
 根目录提供一体化服务器编排文件 [`compose.server.yaml`](compose.server.yaml)，支持两种拓扑：
 
-1. **接入既有 AstrBot（默认模式）**：仅启动 `client` 服务，接入宿主机已有的 AstrBot Docker 私有网络。
-2. **双容器协同模式（`--profile pair`）**：在同一 Compose 项目与私有网络中同时编排 `client` 与 `astrbot` 容器，管理端口默认仅绑定宿主机回环（`127.0.0.1:6960` 与 `127.0.0.1:16185`），OneBot 端口 `6199` 仅在容器网络内部通信。
+1. **接入既有 AstrBot（默认模式）**：仅启动 `napsakuraneko` 服务，接入宿主机已有的 AstrBot Docker 私有网络。
+2. **双容器协同模式（`--profile pair`）**：在同一 Compose 项目与私有网络中同时编排 `napsakuraneko` 与 `astrbot` 容器，管理端口默认仅绑定宿主机回环（`127.0.0.1:6960` 与 `127.0.0.1:16185`），OneBot 端口 `6199` 仅在容器网络内部通信。
 
 ```bash
 # 仅启动 NapSakuraneko 并接入已有 AstrBot 网络
@@ -285,7 +289,9 @@ docker compose -f compose.server.yaml up -d
 docker compose -f compose.server.yaml --profile pair up -d
 ```
 
-> 镜像构建需预先准备官方 [Linux QQ `x86_64` 安装包](https://im.qq.com/linuxqq/index.shtml) 与对应 `seccomp` 基线文件，并将状态卷（`state`）、QQ 资料卷（`qq_profile`）与只读令牌卷（`onebot_secret`）按单账号独立挂载。严禁多个容器共用同一 QQ 资料卷。
+> 从源码构建需准备官方 [Linux QQ `x86_64` 安装包](https://im.qq.com/linuxqq/index.shtml)。两种部署共用仓库中的 [QQ 沙箱配置](deploy/seccomp-qq.json)。文件模式可用 `NS_SECCOMP_PROFILE` 指定独立路径。每个账号独占状态卷、QQ 资料卷和只读令牌卷。
+
+从旧版迁移时，请先停机备份并记录原项目名、卷名和网络。旧版客户端编排和 WebUI 覆盖文件已合并到 `compose.server.yaml`。按下方 v2 样例迁移必要字段，显式设置 `NS_CLIENT_CONFIG`、`NS_PROFILE_VOLUME`、`NS_SECRET_VOLUME` 与 `NS_ASTRBOT_NETWORK`，并核对 `docker compose -f compose.server.yaml config` 展开的状态卷。不要将历史测试目标或授权带入正常部署。
 
 ### 核心配置结构
 
@@ -318,10 +324,11 @@ NapSakuraneko/
 ├── src/                   # C++20 核心服务与 CLI 源码实现
 ├── bridge/                # Linux QQ 客户端轻量 JS 桥接层（登录态、消息与图片适配、本地 IPC）
 ├── webui/                 # Vue 3 + TypeScript + Vite 管理控制台前端工程
-├── config/                # 公开配置样例（v2 服务器样例 server.example.json、客户端样例等）
-├── deploy/                # Docker 多阶段构建文件、容器启动脚本与本机辅助脚本
+├── config/                # v2 独立默认值 standalone.example.json 与外部文件样例 server.example.json
+├── deploy/                # Docker 多阶段构建、compose.quick.yaml、QQ 沙箱配置和辅助脚本
 ├── tests/                 # 离线单元、契约与无账号模拟集成测试
 ├── compose.server.yaml    # 服务器一体化 Docker Compose 编排（支持 --profile pair 双容器协同）
+├── compose.client.test.yaml  # 授权联调专用覆盖文件，须在 compose.server.yaml 后加载
 ├── CMakeLists.txt         # CMake 工程与目标级构建定义
 ├── CMakePresets.json      # Linux Debug / ASan 构建预设
 ├── vcpkg.json             # C++ 第三方依赖清单与版本基线

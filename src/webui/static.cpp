@@ -1,4 +1,5 @@
 #include "webui/server.hpp"
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -55,6 +56,7 @@ Reply static_file(const std::string& root, const std::string& path) {
     std::size_t pos = 0;
     while (pos<data.size()) {
         const auto n = ::read(file.fd,data.data()+pos,data.size()-pos);
+        if (n<0 && errno==EINTR) continue;
         if (n<=0) return missing();
         pos += static_cast<std::size_t>(n);
     }

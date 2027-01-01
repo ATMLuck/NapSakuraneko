@@ -266,7 +266,7 @@ const formattedTime = computed(() => {
           <div class="biz-kv">
             <div><span>入站上报</span><strong class="mono">{{ doctor.images.reported }}</strong></div>
             <div><span>发送确认</span><strong class="mono">{{ doctor.images.confirmed }}</strong></div>
-            <div><span>发送失败</span><strong class="mono">{{ doctor.images.failed }}</strong></div>
+            <div><span>入站失败</span><strong class="mono">{{ doctor.images.failed }}</strong></div>
             <div><span>处理中</span><strong class="mono">{{ doctor.images.pending }}</strong></div>
           </div>
         </article>

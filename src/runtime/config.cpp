@@ -1,5 +1,6 @@
 #include "runtime/settings.hpp"
 #include "webui/auth.hpp"
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -224,7 +225,18 @@ void same_shape(const Json& input, const Json& model) {
 void write_private(const std::filesystem::path& path, std::string_view data) {
     const int fd = ::open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
     if (fd<0) throw std::runtime_error("create settings");
-    bool ok = ::write(fd,data.data(),data.size())==static_cast<ssize_t>(data.size()) && !::fsync(fd);
+    bool ok = true;
+    while (!data.empty()) {
+        const auto n = ::write(fd,data.data(),data.size());
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) { ok = false; break; }
+        data.remove_prefix(static_cast<std::size_t>(n));
+    }
+    if (ok) {
+        int rc{};
+        do { rc = ::fsync(fd); } while (rc<0 && errno==EINTR);
+        ok = rc==0;
+    }
     if (::close(fd) || !ok) {
         ::unlink(path.c_str());
         throw std::runtime_error("write settings");
@@ -328,7 +340,9 @@ bool Settings::save(const Json& values, const std::string& token, const std::str
     }
     const int dir = ::open(directory_.c_str(),O_DIRECTORY|O_RDONLY|O_CLOEXEC);
     if (dir>=0) {
-        if (!::fsync(dir) && token_id_!=id && !token_id_.empty()) ::unlink(secret(token_id_).c_str());
+        int rc{};
+        do { rc = ::fsync(dir); } while (rc<0 && errno==EINTR);
+        if (!rc && token_id_!=id && !token_id_.empty()) ::unlink(secret(token_id_).c_str());
         ::close(dir);
     }
     saved_ = next;

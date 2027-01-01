@@ -45,8 +45,9 @@ onUnmounted(() => {
     <BrandIcon :name="action === 'restart' ? 'refresh' : 'power'" :class="{ spin: checking }" :size="32" />
     <h1>{{ action === 'restart' ? '已接受重启请求' : '已接受关机请求' }}</h1>
     <p v-if="action === 'shutdown'">
-      NapSakuraneko 将停止，数据卷保留。需要再次使用时，请在部署目录执行
-      <code>docker compose start napsakuraneko</code> 后重新连接。
+      NapSakuraneko 将停止，数据卷保留。需要再次使用时，请在仓库目录执行
+      <code>docker compose -f deploy/compose.quick.yaml start napsakuraneko</code>（升级后配合
+      <code>deployment.env</code>，或直接执行 <code>docker start napsakuraneko</code>）后重新连接。
     </p>
     <p v-else-if="checking">正在等待管理服务恢复，随后会自动返回登录页。</p>
     <p v-else>暂未确认管理服务恢复。请检查客户端容器的状态和日志。</p>
@@ -67,4 +68,5 @@ onUnmounted(() => {
 }
 h1 { font-size: 1.35rem; color: var(--ink); }
 p { color: var(--copy); line-height: 1.8; }
+code { overflow-wrap: anywhere; }
 </style>

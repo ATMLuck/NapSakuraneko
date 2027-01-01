@@ -3,4 +3,4 @@ https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/s
 NapSakuraneko modifications: allow the three clone and two unshare namespace
 flag combinations and chroot used by Chromium.
 Upstream SHA-256: 3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406
-The bundle includes Apache-2.0. The runtime copy is /usr/share/common-licenses/Apache-2.0.
+Apache-2.0 is included alongside this file. The runtime copy is /usr/share/common-licenses/Apache-2.0.

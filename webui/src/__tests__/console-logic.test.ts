@@ -1,11 +1,15 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import QqLoginPanel from '../components/QqLoginPanel.vue'
 import DoctorPanel from '../components/DoctorPanel.vue'
+import ConfigPanel from '../components/ConfigPanel.vue'
+import LogPanel from '../components/LogPanel.vue'
+import ServiceTransition from '../components/ServiceTransition.vue'
 import type { Doctor, Status } from '../api/types'
 import { applyAuthState, handleUnauthorized, refreshAuthState, useAuthSession } from '../composables/useAuthSession'
 import { api } from '../api/client'
 import { ApiRequestError } from '../api/errors'
+import { resetRateLimitCooldown } from '../composables/useRateLimit'
 import {
   clearQrImage,
   fetchQrIfNeeded,
@@ -89,6 +93,7 @@ function makeDoctor(overrides: Partial<Doctor> = {}): Doctor {
 describe('QqLoginPanel and DoctorPanel', () => {
   afterEach(() => {
     resetConsoleData()
+    resetRateLimitCooldown()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -172,6 +177,8 @@ describe('QqLoginPanel and DoctorPanel', () => {
     expect(wrap.text()).not.toContain('QQ 资料卷目录 (profile)')
     expect(wrap.text()).toContain('image.send')
     expect(wrap.text()).toContain('message.recall')
+    expect(wrap.text()).toContain('入站失败')
+    expect(wrap.text()).not.toContain('发送失败')
     expect(wrap.text()).not.toContain('发送回执')
   })
 
@@ -288,5 +295,57 @@ describe('QqLoginPanel and DoctorPanel', () => {
     expect(useAuthSession().phase.value).toBe('login')
     expect(state.status.value).toBeNull()
     expect(state.loginActionBanner.value).toBeNull()
+  })
+
+  it('shows updated shutdown recovery command in ServiceTransition and wires rate limits in ConfigPanel and LogPanel', async () => {
+    const shutdownWrap = mount(ServiceTransition, { props: { action: 'shutdown' } })
+    expect(shutdownWrap.text()).toContain('docker compose -f deploy/compose.quick.yaml start napsakuraneko')
+    expect(shutdownWrap.text()).toContain('docker start napsakuraneko')
+    shutdownWrap.unmount()
+
+    applyAuthState(session)
+    vi.spyOn(api, 'getConfig').mockResolvedValue({
+      editable: true,
+      revision: '0'.repeat(32),
+      restartRequired: false,
+      customToken: false,
+      tokenConfigured: false,
+      settings: {
+        access: { allowAllPrivate: false, allowAllGroups: false, privateUins: [], groupUins: [] },
+        connection: { url: 'ws://astrbot:6199/ws', heartInterval: 30000, reconnectInterval: 3000, reconnectMaxInterval: 60000 },
+        storage: { snapshotRetentionDays: 7, mappingRetentionDays: 30 },
+        limits: {
+          maxFrameBytes: 16777216, maxImageBytes: 8388608, queueItems: 256, queueBytes: 33554432,
+          queryTimeoutMs: 5000, sendTimeoutMs: 15000, imageTimeoutMs: 60000,
+        },
+        logQrCode: true,
+      },
+    })
+    vi.spyOn(api, 'saveConfig').mockRejectedValue(new ApiRequestError(429, 'rate_limited', 45))
+    const cfgWrap = mount(ConfigPanel)
+    await flushPromises()
+    await cfgWrap.find('#config-password').setValue('wrong-password-1')
+    await cfgWrap.find('form').trigger('submit')
+    await flushPromises()
+    expect(cfgWrap.text()).toContain('冷却中 (45s)')
+    expect(cfgWrap.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    cfgWrap.unmount()
+
+    resetRateLimitCooldown()
+    vi.spyOn(api, 'getLogs').mockResolvedValue({ controlEnabled: true, entries: [] })
+    vi.spyOn(api, 'service').mockRejectedValue(new ApiRequestError(429, 'rate_limited', 30))
+    const logWrap = mount(LogPanel)
+    await flushPromises()
+    const dialogEl = logWrap.find('dialog').element as HTMLDialogElement
+    if (!dialogEl.showModal) dialogEl.showModal = () => { dialogEl.open = true }
+    if (!dialogEl.close) dialogEl.close = () => { dialogEl.open = false }
+    await logWrap.findAll('button').find(b => b.text().includes('关机'))!.trigger('click')
+    expect(logWrap.text()).toContain('docker compose -f deploy/compose.quick.yaml start napsakuraneko')
+    await logWrap.find('#control-password').setValue('wrong-password-1')
+    await logWrap.find('dialog form').trigger('submit')
+    await flushPromises()
+    expect(logWrap.text()).toContain('冷却中 (30s)')
+    expect(logWrap.find('dialog button[type="submit"]').attributes('disabled')).toBeDefined()
+    logWrap.unmount()
   })
 })

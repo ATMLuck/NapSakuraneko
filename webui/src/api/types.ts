@@ -1,5 +1,5 @@
-// NapSakuraneko WebUI HTTP v1 · E4
-// 与 arch-docs/webui-api.d.ts 保持完全同步，仅描述传输格式，不执行运行时存储。
+// NapSakuraneko WebUI HTTP v1
+// 描述后端 /api/v1/* 与 /healthz 的传输格式，不执行运行时存储。
 
 export type Health = {
   live: boolean

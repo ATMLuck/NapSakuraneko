@@ -5,10 +5,12 @@ import { isApiRequestError, presentError } from '../api/errors'
 import { configProblem, generateOneBotToken, targetList } from '../api/settings'
 import type { ClientSettings, ConfigView } from '../api/types'
 import { useAuthSession } from '../composables/useAuthSession'
+import { useRateLimit } from '../composables/useRateLimit'
 import BrandIcon from './BrandIcon.vue'
 
 const props = defineProps<{ boundUin?: string }>()
 const { session, handleUnauthorized, syncSessionAfterCsrfError } = useAuthSession()
+const { cooldownSeconds, isRateLimited, triggerRateLimitCooldown } = useRateLimit()
 const current = ref<ConfigView>()
 const draft = ref<ClientSettings>()
 const users = ref('')
@@ -78,6 +80,7 @@ async function report(e: unknown) {
   if (isApiRequestError(e)) {
     if (e.code === 'unauthorized') return handleUnauthorized()
     if (e.code === 'csrf') await syncSessionAfterCsrfError()
+    if (e.code === 'rate_limited') triggerRateLimitCooldown(e.retryAfter)
   }
   const info = presentError(e)
   error.value = info.title + ' · ' + info.detail
@@ -100,7 +103,7 @@ async function load() {
 async function save() {
   const cfg = current.value
   const s = draft.value
-  if (!cfg?.editable || !s || busy.value) return
+  if (!cfg?.editable || !s || busy.value || isRateLimited.value) return
   error.value = notice.value = ''
   if (!resetting.value) {
     s.access.privateUins = s.access.allowAllPrivate ? [] : targetList(users.value)
@@ -224,6 +227,9 @@ onUnmounted(() => { controller.abort(); clearSecrets() })
         </details>
       </fieldset>
       <p v-if="resetting" class="banner banner-warn">确认恢复部署时的初始配置？独立部署将清除自定义令牌，重启后暂停反向 WS。保留管理员和 QQ 绑定。</p>
+      <p v-if="isRateLimited" class="banner banner-warn">
+        凭据核验处于服务端限流冷却期，请在 <strong>{{ cooldownSeconds }} 秒</strong>后再试。
+      </p>
       <div class="row actions">
         <label class="field-group"><span class="field-label">管理员密码</span>
           <input id="config-password" v-model="password" type="password" required autocomplete="current-password"
@@ -232,8 +238,8 @@ onUnmounted(() => { controller.abort(); clearSecrets() })
         <button class="btn btn-ghost" type="button" :disabled="busy" @click="resetting = !resetting; clearSecrets()">
           {{ resetting ? '取消恢复' : '恢复默认' }}
         </button>
-        <button class="btn btn-primary" type="submit" :disabled="busy">
-          {{ busy ? '处理中…' : resetting ? '确认恢复默认' : '保存配置' }}
+        <button class="btn btn-primary" type="submit" :disabled="busy || isRateLimited">
+          {{ busy ? '处理中…' : isRateLimited ? `冷却中 (${cooldownSeconds}s)` : resetting ? '确认恢复默认' : '保存配置' }}
         </button>
       </div>
       <p>保存后重启 NapSakuraneko 生效。重新读取会丢弃未保存的编辑。</p>

@@ -29,22 +29,22 @@ C++20 核心引擎 · 内置 Vue 3 管理控制台 · 原生对接 AstrBot
 
 - **独立实现**：直接接入个人 Linux QQ 客户端，不依赖第三方协议端网关或中转实现，完整掌控登录态、消息映射与协议收发。
 - **C++20 核心主导**：协议编解码、短消息 ID 映射、SQLite 持久化、会话访问控制、媒体校验、反向 WebSocket 重连以及 `6960` 端口 WebUI 服务与鉴权全部由单个 C++20 进程统一掌控；轻量 JS 桥接层仅负责与 QQ 客户端原生运行时交互。
-- **开箱可运维**：支持空账号配置启动并在首次扫码登录后持久化绑定 UIN；内置鉴权保护的 WebUI 控制台与容器日志字符二维码输出，无需桌面环境即可完成登录、状态监控与故障诊断。
+- **开箱可运维**：支持空账号配置启动并在首次扫码登录后持久化绑定 UIN；内置鉴权保护的 WebUI 控制台与容器日志字符二维码输出，无需桌面环境即可完成登录、运行配置、运行日志查看与服务控制、故障诊断及版本更新检查。
 
 ---
 
 ## 核心特性
 
 - **OneBot 11 Universal 反向 WebSocket（WS / WSS）**
-  - 支持 `X-Client-Role: Universal`、`X-Self-ID` 身份头与 `Authorization: Bearer <token>` 独立令牌文件鉴权。
+  - 支持 `X-Client-Role: Universal`、`X-Self-ID` 身份头与 `Authorization: Bearer <token>` 鉴权（独立托管模式默认 `waiting_token`，可在 WebUI 本地生成并托管落盘；外部文件模式通过只读令牌文件加载）。
   - 严格透传原始 `echo`（含存在性、类型与值），事件上报使用有序数组消息段并保证 `X-Self-ID`、`self_id` 与实际登录账号一致。
   - 内置指数退避重连与连接代次隔离，AstrBot 单独重启不影响 QQ 在线态，旧连接在途回执绝不串入新连接。
 - **丰富的首版消息与交互能力**
-  - 支持私聊与群聊文本收发、群 `@` 提及（`at`）、双向引用回复（`reply` 与 `get_msg`）、机器人发件撤回与撤回事件通知（`delete_msg` / `friend_recall` / `group_recall`）、群成员与陌生人资料查询（`get_group_member_info` / `get_stranger_info`）。
+  - 支持私聊与群聊文本收发、群 `@` 提及（`at`）、双向引用回复（`reply` 与 `get_msg`）、机器人发件撤回与撤回事件通知（`delete_msg` / `friend_recall` / `group_recall`）及群成员资料查询（`get_group_member_info`；核心协议另支持 `get_stranger_info`，真实 Linux QQ 桥接暂未实现 `user.get`）。
   - 支持私聊与群聊普通 PNG / JPEG 图片收发（发送端接受 `base64://`，入站事件以 data URI 提供给应用端；带尺寸、像素与单帧上限保护，快照仅保留占位不存原图）。
 - **一体化 `6960` WebUI 管理控制台**
   - 由 C++ 核心基于 `Boost.Beast` 直接托管 Vue 3 + TypeScript 静态产物与 `/api/v1/*` JSON 接口，运行镜像无需 Nginx 或额外 Node Web 服务。
-  - 覆盖首次引导初始化、管理员登录/改密、QQ 扫码与快速登录确认、动态账号绑定/解绑、实时状态总览及脱敏 Doctor 诊断。
+  - 覆盖首次引导初始化、管理员登录/改密、QQ 扫码与快速登录确认、动态账号绑定/解绑、托管运行配置编辑、进程内运行日志（最近 200 条与 30 分钟短期消息预览）及密码复核的重启/关机控制、脱敏 Doctor 诊断与 GitHub Release 版本更新检查。
 - **无桌面服务器友好的登录与日志体验**
   - 容器启动自动打印 WebUI 访问地址；支持按配置在二维码首次就绪或刷新时，向标准输出打印去重的紧凑 UTF-8 半块字符二维码，通过 `docker logs` 即可直接扫码。
   - QQ 登录仅支持**扫码**与**单账号快速登录确认**，不接收或保存 QQ 密码与短信验证码；遇到额外风控验证立即停止自动操作，绝不绕过验证码。
@@ -93,8 +93,8 @@ flowchart LR
 | --- | --- | --- |
 | **Linux QQ 客户端** | 用户授权登录、平台长连接、原生消息与回执、自有资料卷 | OneBot 协议、消息短编号、AstrBot 连接 |
 | **轻量 JS 桥接层 (`bridge/`)** | 经 4 字节定长 UTF-8 JSON 帧连接 `bridge.sock`，封装扫码/刷新/快速登录、原生收发、查询与撤回 | OneBot 路由、密码存储、自动重发、绕过验证码 |
-| **C++20 核心 (`include/`, `src/`)** | 身份核验与账号绑定、OneBot 11 编解码与重连、会话权控、短 ID 与 SQLite 存储、媒体校验、`6960` HTTP 服务与鉴权、日志二维码渲染 | 接收或持久化 QQ 密码、静默切换账号、假定客户端版本能力一致 |
-| **WebUI 前端 (`webui/`)** | 首次管理员引导、登录/改密、受控扫码与快速登录确认、状态总览、Doctor 诊断与解绑复核 | 直连数据库、接触 QQ 凭据、多账号同实例管理 |
+| **C++20 核心 (`include/`, `src/`)** | 身份核验与账号绑定、OneBot 11 编解码与重连、会话权控、短 ID 与 SQLite 存储、媒体校验、托管配置、运行日志与服务控制、`6960` HTTP 服务与鉴权、日志二维码渲染、版本检查 | 接收或持久化 QQ 密码、静默切换账号、自动升级或执行宿主机命令、假定客户端版本能力一致 |
+| **WebUI 前端 (`webui/`)** | 首次管理员引导、登录/改密、QQ 扫码与快速登录确认、状态总览、运行配置、运行日志与重启/关机复核、Doctor 诊断、版本提醒与解绑复核 | 直连数据库、接触 QQ 凭据、远程执行升级命令、多账号同实例管理 |
 | **AstrBot** | 插件调度、命令处理、大模型推理与回复生成 | 原生消息定位、会话去重与底层持久化 |
 
 ### 2. C++ 核心分层与模块设计
@@ -103,17 +103,20 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Main["main 启动入口与生命周期"] --> Runtime["runtime 应用服务 / 配置 / 管理快照"]
+    Main["main 启动入口与生命周期"] --> Runtime["runtime 应用服务 / 托管配置 / 运行日志 / 管理快照"]
     Main --> WebUI["webui HTTP 托管 / scrypt 鉴权 / 日志二维码"]
+    Main --> Updates["updates GitHub 最新正式版本检查与缓存"]
     Main --> Transport["transport 反向 WS / WSS / 退避重连"]
     Main --> Bridge["qq Unix 域套接字桥接适配器"]
-    Main --> Store["storage SQLite WAL 持久化与迁移"]
+    Main --> Store["storage SQLite 持久化与迁移"]
 
     Runtime --> OneBot["onebot11 帧编解码 / CQ 码 / 错误映射"]
     Runtime --> Media["media PNG & JPEG 校验与临时句柄"]
     Runtime --> Domain["domain 领域值对象与纯接口"]
 
     WebUI --> Runtime
+    WebUI --> Updates
+    Updates --> OneBot
     Transport --> OneBot
     OneBot --> Domain
     Bridge --> Domain
@@ -129,7 +132,7 @@ flowchart TD
 | --- | --- | --- |
 | **QQ 身份与绑定** | `unbound` / `unverified` → `login` → `matched` / `mismatch` → `offline` | 空账号配置首次登录成功后原子绑定 UIN；检测到异号立即阻断收发与 WS；切换账号须在 WebUI 经管理员密码复核后显式解绑 |
 | **OneBot 反向 WS** | `waiting_token` → `waiting_qq` → `connecting` → `connected` → `backoff` | 设置令牌并通过 QQ 身份核验后才建立连接。重连递增连接代次，旧连接回调与在途响应隔离。重新连接 WS 不触发 QQ 登录 |
-| **SQLite 状态存储** | `open` → `migrate (v3)` → `healthy` → `degraded` | 使用 WAL 模式、`synchronous=FULL` 与 `foreign_keys=ON`；存储异常时中止副作用落库但保留管理与诊断通道 |
+| **SQLite 状态存储** | `open` → `migrate (v3)` → `healthy` → `degraded` | SQLite ≥ 3.51.3 启用 WAL，其余版本自动使用 `DELETE` 模式（Docker 正式镜像当前随 Ubuntu 24.04 使用 `DELETE`），固定开启 `synchronous=FULL` 与 `foreign_keys=ON`；存储异常时中止副作用落库但保留管理与诊断通道 |
 
 **异步与线程调度约定**：
 
@@ -175,8 +178,8 @@ sequenceDiagram
 | --- | --- | --- |
 | **元事件与连接** | `lifecycle/connect`、`heartbeat` | 反向 WS/WSS Universal 单通道；心跳与 `get_status` 共享同一运行状态快照 |
 | **基础查询** | `get_login_info`、`get_version_info`、`get_status` | 返回真实登录 UIN/昵称、实现名 `NapSakuraneko`、`protocol_version=v11` 及真实在线/就绪态 |
-| **消息收发** | `message.private`、`message.group`、`send_private_msg`、`send_group_msg`、`send_msg` | 兼容消息段数组、单段对象及 CQ 码字符串（支持 `auto_escape`）；自发回流默认不重复触发应用 |
-| **群 `@` 与资料** | `at` 消息段、`get_group_member_info`、`get_stranger_info` | 仅支持具体十进制 QQ 号提及，禁用 `@all`；支持 `no_cache` 实时刷新 |
+| **消息收发** | `message.private`、`message.group`、`send_private_msg`、`send_group_msg`、`send_msg` | 兼容消息段数组、单段对象及 CQ 码字符串（支持 `auto_escape`）；自发回流默认不重复触发应用；私聊发件需先收到过对方非撤回私聊以记录原生路由，否则返回 `1202` |
+| **群 `@` 与资料** | `at` 消息段、`get_group_member_info`、`get_stranger_info`（仅核心协议） | 仅支持具体十进制 QQ 号提及，禁用 `@all`；`get_group_member_info` 支持 `no_cache` 实时刷新；真实 Linux QQ 桥接暂未实现 `user.get`，调用 `get_stranger_info` 返回 `1200` |
 | **引用与回查** | `reply` 消息段、`get_msg` | 严格限定当前账号且同一会话；快照默认保留 7 天、定位映射默认保留 30 天（可配） |
 | **消息撤回** | `delete_msg`、`friend_recall`、`group_recall` | 仅允许撤回本账号已记录的发件；撤回后立即清除正文快照，重复通知去重只上报一次 |
 | **图片消息** | `image` 消息段（私聊与群聊普通 PNG / JPEG） | 发送要求 `base64://`（拒绝路径、远端 URL 与闪照）；默认单图上限 8 MiB、单条最多 9 张、最大边 8192px / 2000 万像素；快照仅存占位 |
@@ -213,10 +216,11 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
   1. **首次引导（`SetupView`）**：空状态库首次启动时生成 128-bit 一次性初始化引导码（打印于容器日志，也支持经只读文件 `/run/secrets/webui_setup_code` 预置），引导创建唯一管理员账户，防止公网抢注；初始化后引导接口永久拒绝（`403`）。
   2. **管理员登录（`LoginView`）**：校验管理员账号密码，内置来源 IP 与全局失败限流保护。
   3. **运行控制台（`ConsoleView`）**：
-     - **总览与 QQ 登录**：实时展示核心存活/在线/就绪链路、二维码图片展示与过期一键刷新、单账号快速登录确认、手机确认状态提示、QQ/AstrBot 连接代次与心跳计数。
-     - **运行配置**　管理私聊和群聊权限、AstrBot 地址与令牌、心跳与重连、数据保留时间、资源限制和日志二维码。保存需复核管理员密码，支持恢复部署默认值。
-     - **Doctor 深度诊断**：按需拉取脱敏诊断快照，展示组件版本、目录权限、原生能力矩阵、队列水位、消息/引用/撤回/图片统计及上次掉线原因。
-     - **安全与账号绑定**：修改管理员密码（即时注销全部已有会话）、在动态绑定模式下经管理员密码二次确认后显式解绑并重置当前账号。
+     - **总览与登录**：实时展示核心存活/在线/就绪链路、二维码图片展示与过期一键刷新、单账号快速登录确认、手机确认状态提示、QQ/AstrBot 连接代次与心跳计数。
+     - **运行配置**：在 `managed` 托管模式下管理私聊和群聊权限、AstrBot 地址与只写令牌（支持浏览器本地生成随机令牌）、心跳与重连、数据保留时间、资源限制和日志二维码。保存需复核管理员密码，支持恢复部署默认值，重启客户端后生效。
+     - **运行日志**：每 3 秒刷新进程内最近 200 条运行事件，普通部署支持管理员查看当前范围去重入库的 30 分钟短期消息预览（媒体占位、可切换隐藏正文，不写入容器日志或浏览器存储），并提供经管理员密码复核的重启与关机服务控制（受限联调模式自动关闭预览与服务控制）。
+     - **Doctor 诊断**：按需拉取脱敏诊断快照，展示组件版本、目录权限、原生能力矩阵、发送回执诊断（`sendReceipts`）、队列水位、消息/引用/撤回/图片统计、上次掉线原因，以及 GitHub 正式版检查与升级命令复制（**版本与更新**）。
+     - **账号与安全**：修改管理员密码（即时注销全部已有会话）、在动态绑定模式下经管理员密码二次确认后显式解绑并重置当前账号。
 - **凭据与接口防护**
   - 管理员密码通过 OpenSSL `EVP_PBE_scrypt`（`N=32768, r=8, p=1`）+ 32 字节密码学随机盐派生落盘于 SQLite `webui_admin` 表，恒定时间比对并在校验后使用 `OPENSSL_cleanse` 擦除内存明文。
   - 会话采用 256-bit 随机内存令牌与 `HttpOnly; SameSite=Strict` Cookie（HTTPS 反代或配置 HTTPS 公开地址时自动附加 `Secure`），所有写操作强制校验 `Content-Type: application/json` 与会话绑定的 `X-NS-CSRF` 请求头。
@@ -231,7 +235,7 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
 | --- | --- | --- |
 | **核心语言与构建** | C++20、CMake 3.28+、Ninja、vcpkg manifest | 严格目标级编译告警与依赖隔离，面向 Linux `x86_64` |
 | **网络与异步 I/O** | Boost.Asio、Boost.Beast、Boost.URL、OpenSSL | 统一协程事件循环，支撑反向 WS/WSS 与 `6960` HTTP 服务 |
-| **数据与媒体** | SQLite 3（WAL）、nlohmann/json、`libpng`、`libjpeg-turbo` | 版本化 Schema 迁移、精确大整数字符串边界与图片安全校验 |
+| **数据与媒体** | SQLite 3（≥ 3.51.3 启用 WAL，其余自动使用 `DELETE`）、nlohmann/json、`libpng`、`libjpeg-turbo` | 版本化 Schema 迁移、精确大整数字符串边界与图片安全校验 |
 | **WebUI 前端** | Vue 3、TypeScript、Vite | 独立 `webui/` 工程，经 Docker 多阶段构建输出纯静态资源 |
 | **QQ 客户端适配** | 轻量 CommonJS 桥接（`bridge/`）、Linux QQ + Xvfb | 与核心通过本地 Unix 域套接字隔离，不共享进程内存与数据库 |
 | **容器与安全基线** | Docker 多阶段构建、Docker Compose v2 | 非 root `UID 11001`、`cap_drop: [ALL]`、`no-new-privileges`、定制 `seccomp`、`tmpfs` |
@@ -289,7 +293,7 @@ bash upgrade.sh
 
 指定版本可用 `bash upgrade.sh --to vX.Y.Z`，将标签换成真实的更高正式版本。加 `--build-only` 可先在隔离环境验证。脚本从发布提交构建本地镜像，验证后才停止客户端、备份并切换，不会重启 AstrBot。升级后重新登录 WebUI。需要回退时执行 `bash upgrade.sh --rollback`，遇到数据恢复提示先核对备份时间和未决发件。
 
-妥善保护 `~/.local/share/napsakuraneko/`，其中的本机备份包含登录资料和业务数据。升级后用 `docker compose --env-file ~/.local/share/napsakuraneko/deployment.env ps` 查看实际部署。后续重建也使用该文件，避免沿用初装时的旧版本。
+妥善保护 `~/.local/share/napsakuraneko/`，其中的本机备份包含登录资料和业务数据。升级后用 `docker compose --env-file ~/.local/share/napsakuraneko/deployment.env ps` 查看实际部署；若当前终端曾手工导出 `COMPOSE_FILE`、`COMPOSE_PROJECT_NAME` 或 `COMPOSE_PROFILES`，请先取消导出或新开终端再执行，避免外层环境变量覆盖 `deployment.env`。后续重建也使用该文件，避免沿用初装时的旧版本。
 
 ---
 
@@ -305,7 +309,9 @@ NapSakuraneko/
 ├── deploy/                # Docker 多阶段构建、compose.quick.yaml、QQ 沙箱配置和辅助脚本
 ├── docs/                  # 面向使用者的 Linux 服务器详细部署文档
 ├── tests/                 # 离线单元、契约与无账号模拟集成测试
-├── build.sh               # 下载并校验 Linux QQ，在本机构建正式镜像
+├── compose.server.yaml    # 外部只读配置文件模式 Compose 清单（默认回环绑定）
+├── compose.client.test.yaml # 授权临时联调覆盖清单（禁用自动重启与配置编辑）
+├── build.sh               # 下载并校验 Linux QQ，在本机构建正式镜像并导出离线归档
 ├── upgrade.sh             # 在宿主机检查正式版本、构建、切换和离线回滚
 ├── CMakeLists.txt         # CMake 工程与目标级构建定义
 ├── CMakePresets.json      # Linux Release / Debug / ASan 构建预设

@@ -4,9 +4,11 @@ import { api } from '../api/client'
 import { isApiRequestError, isUnconfirmed, presentError } from '../api/errors'
 import type { RuntimeLogs, ServiceAction } from '../api/types'
 import { beginServiceTransition, useAuthSession } from '../composables/useAuthSession'
+import { useRateLimit } from '../composables/useRateLimit'
 import BrandIcon from './BrandIcon.vue'
 
 const { session, handleUnauthorized, syncSessionAfterCsrfError } = useAuthSession()
+const { cooldownSeconds, isRateLimited, triggerRateLimitCooldown } = useRateLimit()
 const logs = shallowRef<RuntimeLogs>()
 const filter = ref<'all' | 'chat' | 'alert'>('all')
 const showText = ref(true)
@@ -76,7 +78,7 @@ function confirm(next: ServiceAction) {
 }
 
 async function submit() {
-  if (!password.value || submitting.value || !logs.value?.controlEnabled) return
+  if (!password.value || submitting.value || isRateLimited.value || !logs.value?.controlEnabled) return
   submitting.value = true
   problem.value = ''
   const next = action.value
@@ -93,6 +95,7 @@ async function submit() {
     if (isApiRequestError(e)) {
       if (e.code === 'unauthorized') return handleUnauthorized()
       if (e.code === 'csrf') await syncSessionAfterCsrfError()
+      if (e.code === 'rate_limited') triggerRateLimitCooldown(e.retryAfter)
       if (isUnconfirmed(e)) {
         problem.value = '请求结果未知，请先核对容器状态，避免重复提交。'
       }
@@ -164,7 +167,10 @@ onUnmounted(() => {
         <p>QQ 将断开，所有管理员需要重新登录。保留配置、绑定和数据卷，AstrBot 继续运行。</p>
         <p class="banner" :class="restart ? 'banner-info' : 'banner-warn'">
           {{ restart ? '重启后会加载已保存的配置，可能需要重新确认 QQ 登录。' :
-            '关机后 WebUI 将不可用。使用配套编排时，需在部署目录执行 docker compose start napsakuraneko 恢复。' }}
+            '关机后 WebUI 将不可用。需要恢复时，请在仓库目录执行 docker compose -f deploy/compose.quick.yaml start napsakuraneko（升级后配合 deployment.env，或直接执行 docker start napsakuraneko）。' }}
+        </p>
+        <p v-if="isRateLimited" class="banner banner-warn">
+          凭据核验处于服务端限流冷却期，请在 <strong>{{ cooldownSeconds }} 秒</strong>后再试。
         </p>
         <label class="field-label" for="control-password">管理员密码</label>
         <input id="control-password" v-model="password" type="password" autofocus required
@@ -173,8 +179,8 @@ onUnmounted(() => {
         <div class="actions">
           <button type="button" class="btn btn-ghost" :disabled="submitting" @click="dialog?.close()">取消</button>
           <button type="submit" class="btn" :class="restart ? 'btn-primary' : 'btn-danger'"
-            :disabled="submitting || !password || !logs?.controlEnabled">
-            {{ submitting ? '提交中…' : restart ? '确认重启' : '确认关机' }}
+            :disabled="submitting || !password || isRateLimited || !logs?.controlEnabled">
+            {{ submitting ? '提交中…' : isRateLimited ? `冷却中 (${cooldownSeconds}s)` : restart ? '确认重启' : '确认关机' }}
           </button>
         </div>
       </form>
@@ -213,7 +219,7 @@ dialog {
 dialog::backdrop { background: rgb(8 25 54 / 52%); }
 form { display: grid; gap: 12px; padding: 24px; font-size: .92rem; }
 form h2 { font-size: 1.18rem; }
-form p { color: var(--copy); line-height: 1.7; }
+form p { color: var(--copy); line-height: 1.7; overflow-wrap: anywhere; }
 form .actions { justify-content: flex-end; margin-top: 6px; }
 @media (max-width: 720px) {
   .log-panel { padding: 16px; }

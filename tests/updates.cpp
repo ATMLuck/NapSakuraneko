@@ -134,4 +134,27 @@ TEST_F(Checker, DeadlineAndShutdownCancelFlight) {
         EXPECT_EQ(b.get()["status"],"unavailable");
     }
 }
+TEST_F(Checker, BoundedParseClampedBackoffAndPrecheckStop) {
+    responses = {{200,std::string(40,'[')+std::string(40,']')},{429,"","","864000"},{200,release().dump()}};
+    EXPECT_EQ(check()["status"],"unavailable");
+    now += 301s;
+    EXPECT_EQ(check()["status"],"rate_limited");
+    now += 3599s;
+    EXPECT_EQ(check()["cached"],true);
+    now += 1s;
+    EXPECT_EQ(check()["status"],"available");
+    Updates stopped(ctx.get_executor(),{});
+    stopped.stop();
+    ctx.restart();
+    auto future = io::co_spawn(ctx,stopped.check(),io::use_future);
+    ctx.run();
+    auto result = future.get();
+    EXPECT_EQ(result["status"],"unavailable");
+    EXPECT_EQ(result["currentVersion"],NS_VERSION);
+    EXPECT_TRUE(result["latestVersion"].is_null());
+    EXPECT_EQ(result["updateAvailable"],false);
+    EXPECT_TRUE(result["release"].is_null());
+    EXPECT_TRUE(result["checkedAt"].is_string());
+    EXPECT_EQ(result["cached"],true);
+}
 } // namespace

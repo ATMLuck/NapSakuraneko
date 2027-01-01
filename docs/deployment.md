@@ -299,6 +299,7 @@ docker volume create "$NS_SECRET_VOLUME"
   set +x
   read -r -s -p '输入与 AstrBot 完全一致的 OneBot 令牌，回车确认: ' token || exit 1
   printf '\n' >&2
+  test -n "$token" || { echo '令牌不能为空' >&2; exit 1; }
   printf %s "$token" | docker run --rm -i --network none --user 0:0 --entrypoint /bin/sh \
     -v "$NS_SECRET_VOLUME:/keys" "$NS_CLIENT_IMAGE" -ec '
       umask 077
@@ -357,7 +358,7 @@ docker logs napsakuraneko
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16960:127.0.0.1:6960 user@<服务器IP>
 ```
 
-> **后续更新只读配置**：单文件只读 bind mount 在宿主机原子替换后可能仍指向旧 inode，请更新 `$NS_CLIENT_CONFIG` 并校验通过后，重建客户端容器使其生效：
+> **后续更新只读配置**：`$NS_CLIENT_CONFIG` 属主为 `11001:11001` 且权限为 `0400`，且单文件只读 bind mount 在宿主机原子替换后可能仍指向旧 inode。请先编辑可写副本 `$RUNTIME/config.edit.json`，按步骤 3 重新执行 `sudo install -o 11001 -g 11001 -m 0400 "$RUNTIME/config.edit.json" "$NS_CLIENT_CONFIG"` 与离线 `check-config` 校验通过后，再重建客户端容器使其生效：
 > ```bash
 > docker compose -p "$INSTANCE" -f "$ROOT/compose.server.yaml" \
 >   up -d --no-deps --force-recreate --no-build --pull never napsakuraneko
@@ -377,7 +378,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16960:127.0.0.1:6960 user@<服�
    bash upgrade.sh --check
    bash upgrade.sh
    ```
-   升级过程会先在无网络临时容器验证候选镜像，通过后再备份卷并切换客户端，不重启 AstrBot。需要回退时执行 `bash upgrade.sh --rollback`。首次成功升级后，日常 Compose 操作应改用持久化参数文件：
+   升级过程会先在无网络临时容器验证候选镜像，通过后再备份卷并切换客户端，不重启 AstrBot。需要回退时执行 `bash upgrade.sh --rollback`。首次成功升级后，日常 Compose 操作应改用持久化参数文件（若当前终端曾手工导出 `COMPOSE_FILE`、`COMPOSE_PROJECT_NAME` 或 `COMPOSE_PROFILES`，请先执行 `unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES` 或新开终端，避免外层环境变量覆盖 `deployment.env`）：
    ```bash
    docker compose --env-file "$HOME/.local/share/napsakuraneko/deployment.env" ps
    ```

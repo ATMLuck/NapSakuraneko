@@ -1,7 +1,7 @@
 ARG BASE=ubuntu:24.04
 ARG NODE_IMAGE=public.ecr.aws/docker/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 FROM ${BASE} AS platform
-ARG APT_MIRROR
+ARG APT_MIRROR=
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN set -eu; test "$(dpkg --print-architecture)" = amd64; \
     if [ -n "$APT_MIRROR" ]; then \

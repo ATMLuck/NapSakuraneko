@@ -120,6 +120,68 @@ def offline(tmp):
         "networks": {"default": None}, "restart": "on-failure"}},
         "volumes": {"state": {"name": "p_state"}}, "networks": {"default": {"name": "p_default"}}}
     assert u.binding(plan)["ports"] == {"6960/tcp": [{"HostIp": "", "HostPort": "6960"}]}
+    # Port normalization equates empty, 0.0.0.0 and dual-stack 0.0.0.0+:: hostless binds without blurring loopback or :: only.
+    assert u.normalize_ports({"6960/tcp": [{"HostIp": "0.0.0.0", "HostPort": "6960"}]}) == \
+        {"6960/tcp": [{"HostIp": "", "HostPort": "6960"}]}
+    assert u.normalize_ports({"6960/tcp": [{"HostIp": "0.0.0.0", "HostPort": "6960"}, {"HostIp": "::", "HostPort": "6960"}]}) == \
+        {"6960/tcp": [{"HostIp": "", "HostPort": "6960"}]}
+    assert u.normalize_ports({"6960/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6960"}]}) == \
+        {"6960/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6960"}]}
+    assert u.normalize_ports({"6960/tcp": [{"HostIp": "::", "HostPort": "6960"}]}) == \
+        {"6960/tcp": [{"HostIp": "::", "HostPort": "6960"}]}
+    assert u.normalize_ports({"6960/tcp": None}) == {}
+    # environment() preserves wildcard bind as 0.0.0.0 so compose.server.yaml does not fall back to 127.0.0.1.
+    sample_info = {
+        "project": "p", "mode": "managed", "restart": "on-failure", "bot": "",
+        "ports": {"6960/tcp": [{"HostIp": "", "HostPort": "6960"}]},
+        "mounts": {
+            "/var/lib/napsakuraneko": ["volume", "p_state", True],
+            "/home/probe/.config/QQ": ["volume", "p_qq", True],
+        },
+        "networks": ["ext_net"],
+    }
+    assert u.environment(sample_info)["NS_WEBUI_BIND"] == "0.0.0.0"
+    assert u.environment({**sample_info, "ports": {"6960/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6960"}]}})["NS_WEBUI_BIND"] == "127.0.0.1"
+    # render() marks only service-referenced volumes and networks external, dropping unused top-level entries.
+    rendered_json = json.dumps({
+        "name": "p",
+        "services": {
+            u.SERVICE: {
+                "container_name": u.CLIENT, "image": "napsakuraneko:1.0.1",
+                "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
+                "environment": {"NS_CLIENT_SETUP": "managed"}, "restart": "on-failure",
+                "ports": [{"target": 6960, "published": "6960", "protocol": "tcp"}],
+                "volumes": [
+                    {"type": "volume", "source": "state", "target": "/var/lib/napsakuraneko"},
+                    {"type": "volume", "source": "qq_profile", "target": "/home/probe/.config/QQ"},
+                ],
+                "networks": {"astrbot_existing": None},
+            },
+            "astrbot": {
+                "image": "soulter/astrbot:latest",
+                "volumes": [{"type": "bind", "source": "/opt/astrbot/data", "target": "/AstrBot/data"}],
+                "networks": {"astrbot_existing": None},
+            },
+        },
+        "volumes": {
+            "state": {"name": "p_state"}, "qq_profile": {"name": "p_qq"},
+            "astrbot_data": {"name": "p_astrbot_data"},
+        },
+        "networks": {
+            "default": {"name": "p_default"},
+            "astrbot_existing": {"name": "ext_net", "external": True},
+        },
+    })
+    pair_info = {**sample_info, "bot": "bot-cid"}
+    with mock.patch.object(u, "inspect", return_value=["soulter/astrbot:latest", {}]), \
+            mock.patch.object(u, "compose", return_value=rendered_json):
+        rendered = u.render(pair_info, Path("deploy/compose.quick.yaml"), [], "napsakuraneko:1.0.1")
+        assert set(rendered["volumes"]) == {"state", "qq_profile"}
+        assert set(rendered["networks"]) == {"astrbot_existing"}
+        assert all(v["external"] for v in rendered["volumes"].values())
+        assert all(n["external"] for n in rendered["networks"].values())
+        with fails():
+            u.verify(rendered, {**pair_info, "ports": {"6960/tcp": [{"HostIp": "127.0.0.1", "HostPort": "6960"}]}})
     print("offline checks passed", flush=True)
 
 

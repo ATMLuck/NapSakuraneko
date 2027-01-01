@@ -26,7 +26,7 @@ function sessionProvider(sdk) {
   }
 }
 
-// Development image only. QQ loads this single addon outside CommonJS's cache.
+// QQ loads this single addon outside CommonJS's cache.
 // Observe its successful initialization in this app, then immediately restore
 // Node's normal loader. No other addon is adapted, and the original launcher
 // keeps ownership of login, session startup and teardown.

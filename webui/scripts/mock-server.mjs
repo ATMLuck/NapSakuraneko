@@ -1,4 +1,4 @@
-// 离线模拟后端：仅用于本地 E3 前端联调与视觉验收，严禁进入生产运行或打包产物。
+// 离线模拟后端：仅用于本地 WebUI 前端联调与视觉验收，严禁进入生产运行或打包产物。
 // 仅供页面预览。鉴权、限流、权限与原生时序验收请运行 npm run test:browser。
 import http from 'node:http'
 import fs from 'node:fs'
@@ -325,7 +325,7 @@ const server = http.createServer(async (req, res) => {
     if (!csrf) return sendJson(res, 401, { error: 'unauthorized' })
     if (url === '/api/v1/updates' && req.method === 'GET') {
       return sendJson(res, 200, {
-        status: 'available', currentVersion: '1.0.0', latestVersion: '1.0.1', updateAvailable: true,
+        status: 'available', currentVersion: version, latestVersion: '1.0.1', updateAvailable: true,
         release: { tag: 'v1.0.1', name: '模拟版本 v1.0.1', publishedAt: '2027-01-10T12:00:00Z',
           notes: '仅用于预览更新提醒。请勿执行示例命令。',
           url: 'https://github.com/ATMLuck/NapSakuraneko/releases/tag/v1.0.1' },

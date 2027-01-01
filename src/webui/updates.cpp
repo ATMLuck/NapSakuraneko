@@ -1,7 +1,9 @@
 #include "webui/updates.hpp"
+#include "onebot11/codec.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <ctime>
@@ -85,12 +87,15 @@ Json parse_release(const Json& data) {
     return out;
 }
 
+seconds clamp_backoff(seconds delay) { return std::clamp(delay,1s,seconds(1h)); }
+
 seconds backoff(const ReleaseResponse& response) {
-    if (auto n = number(response.retry_after)) return std::max(1s,seconds(*n));
+    if (auto n = number(response.retry_after)) return clamp_backoff(seconds(*n));
     std::tm tm{};
     if (strptime(response.retry_after.c_str(),"%a, %d %b %Y %T GMT",&tm))
-        return std::max(1s,seconds(timegm(&tm)-std::time(nullptr)));
-    if (auto reset = number(response.reset)) return std::max(1s,seconds(*reset-std::time(nullptr)));
+        return clamp_backoff(seconds(timegm(&tm)-std::time(nullptr)));
+    if (auto reset = number(response.reset))
+        return clamp_backoff(seconds(static_cast<std::time_t>(*reset)-std::time(nullptr)));
     return 5min;
 }
 } // namespace
@@ -144,7 +149,7 @@ io::awaitable<void> Updates::request(std::shared_ptr<Attempt> attempt) {
         co_return;
     }
     if (r.code!=200) throw std::invalid_argument("upstream");
-    auto data = Json::parse(r.body);
+    auto data = ob::parse(r.body);
     if (missing && (data.at("full_name")!="ATMLuck/NapSakuraneko" || data.at("private")!=false))
         throw std::invalid_argument("repository");
     auto out = missing ? status("no_release") : parse_release(data);
@@ -155,6 +160,12 @@ io::awaitable<void> Updates::request(std::shared_ptr<Attempt> attempt) {
 
 io::awaitable<Json> Updates::check() {
     if (stopped_ || (!result_.is_null() && now_()<expires_)) {
+        if (result_.is_null()) {
+            auto out = status("unavailable");
+            out["checkedAt"] = timestamp();
+            out["cached"] = true;
+            co_return out;
+        }
         auto out = result_;
         out["cached"] = true;
         co_return out;

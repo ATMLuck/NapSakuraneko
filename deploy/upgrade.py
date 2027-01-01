@@ -293,6 +293,25 @@ def bot_id(project):
                   "--filter", "label="+LABEL+"service=astrbot")
 
 
+def normalize_ports(ports):
+    result = {}
+    for key, entries in (ports or {}).items():
+        by_port = {}
+        for entry in entries or []:
+            ip = entry.get("HostIp") or ""
+            by_port.setdefault(str(entry["HostPort"]), set()).add(ip)
+        normalized = []
+        for host_port, ips in sorted(by_port.items()):
+            if ips <= {"", "0.0.0.0"} or ips in ({"", "::"}, {"0.0.0.0", "::"}, {"", "0.0.0.0", "::"}):
+                normalized.append({"HostIp": "", "HostPort": host_port})
+            else:
+                for ip in sorted(ips):
+                    normalized.append({"HostIp": ip, "HostPort": host_port})
+        if normalized:
+            result[key] = normalized
+    return result
+
+
 def actual():
     cid, img, project, service, files, mounts, networks, ports, security, restart, directory = inspect(CLIENT, [
         "Id", "Image", "label:project", "label:service", "label:project.config_files",
@@ -312,7 +331,7 @@ def actual():
     require("no-new-privileges:true" in security, "客户端权限策略异常")
     sandbox = next(json.loads(s[8:]) for s in security if s.startswith("seccomp="))
     return dict(cid=cid, image=img, project=project, files=files.split(","), cwd=directory,
-                mounts=mounted, networks=sorted(networks), ports=ports or {}, sandbox=sandbox,
+                mounts=mounted, networks=sorted(networks), ports=normalize_ports(ports), sandbox=sandbox,
                 restart=restart, mode="file" if CONFIG in paths else "managed", bot=bot_id(project))
 
 
@@ -333,7 +352,7 @@ def binding(plan):
             source = plan["volumes"][source]["name"]
         mounts[mount["target"]] = [mount["type"], source, not mount.get("read_only", False)]
     return dict(mounts=mounts, networks=sorted(plan["networks"][n]["name"] for n in service["networks"]),
-                ports=ports, restart=service.get("restart") or "no")
+                ports=normalize_ports(ports), restart=service.get("restart") or "no")
 
 
 def verify(plan, info):
@@ -369,16 +388,16 @@ def environment(info):
     env = {"NS_CLIENT_SETUP": info["mode"], "NS_RESTART_POLICY": info["restart"]}
     web = info["ports"].get("6960/tcp", [])
     if web:
-        env.update(NS_WEBUI_PORT=web[0]["HostPort"], NS_WEBUI_BIND=web[0]["HostIp"])
+        env.update(NS_WEBUI_PORT=web[0]["HostPort"], NS_WEBUI_BIND=web[0]["HostIp"] or "0.0.0.0")
     if info["mode"] == "file":
         env.update(NS_CLIENT_CONFIG=info["mounts"][CONFIG][1], NS_PROFILE_VOLUME=persistence(info)["qq_profile"],
                    NS_SECRET_VOLUME=info["mounts"][SECRET][1], NS_ASTRBOT_NETWORK=info["networks"][0])
     if info["bot"]:
         img, ports = inspect(info["bot"], ["Config.Image", "HostConfig.PortBindings"])
         env["NS_ASTRBOT_IMAGE"] = img
-        if ports and ports.get("6185/tcp"):
-            ui = ports["6185/tcp"][0]
-            env.update(NS_ASTRBOT_PORT=ui["HostPort"], NS_ASTRBOT_BIND=ui["HostIp"])
+        ui = normalize_ports(ports).get("6185/tcp", [])
+        if ui:
+            env.update(NS_ASTRBOT_PORT=ui[0]["HostPort"], NS_ASTRBOT_BIND=ui[0]["HostIp"] or "0.0.0.0")
     return env
 
 
@@ -391,9 +410,14 @@ def render(info, base, overrides, ref, restored=False):
     require(s["image"] == ref, "覆盖文件阻止镜像切换")
     s["pull_policy"] = "never"
     # Never allow Compose to silently create a new account volume or network.
-    for group in ("volumes", "networks"):
-        for key, spec in plan[group].items():
-            plan[group][key] = {"name": spec["name"], "external": True}
+    used_volumes = {m["source"] for svc in plan["services"].values()
+                    for m in svc.get("volumes", []) if m.get("type") == "volume"}
+    used_networks = {net for svc in plan["services"].values()
+                     for net in (svc.get("networks") or {})}
+    plan["volumes"] = {k: {"name": spec["name"], "external": True}
+                       for k, spec in plan.get("volumes", {}).items() if k in used_volumes}
+    plan["networks"] = {k: {"name": spec["name"], "external": True}
+                        for k, spec in plan.get("networks", {}).items() if k in used_networks}
     if restored:
         # The recorded, verified fresh restore volumes supersede Compose's original defaults.
         for key, volume in persistence(info).items():

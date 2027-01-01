@@ -1,4 +1,4 @@
-# Standalone client by default. Use --profile pair for an unmodified AstrBot. Export with the client's "bundle" command.
+# Standalone client by default. Use --profile pair for an unmodified AstrBot.
 name: napsakuraneko-quick
 services:
   astrbot:

@@ -281,7 +281,19 @@ export type ApiError = {
   error: ErrorCode
 }
 
+export type UpdateStatus = 'available' | 'current' | 'ahead' | 'no_release' | 'unavailable' | 'rate_limited'
+export interface UpdateCheck {
+  status: UpdateStatus
+  currentVersion: string
+  latestVersion: string | null
+  updateAvailable: boolean
+  release: { tag: string; name: string; publishedAt: string; notes: string; url: string } | null
+  checkedAt: string
+  cached: boolean
+}
+
 export interface ApiRoutes {
+  '/api/v1/updates': { method: 'GET'; csrf: false; response: UpdateCheck }
   '/api/v1/logs': { method: 'GET'; csrf: false; response: RuntimeLogs }
   '/api/v1/service/restart': { method: 'POST'; body: ServiceBody; csrf: true; response: ServiceAccepted }
   '/api/v1/service/shutdown': { method: 'POST'; body: ServiceBody; csrf: true; response: ServiceAccepted }

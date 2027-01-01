@@ -37,7 +37,9 @@ bool is_json(std::string_view type) {
 
 Server::Server(io::io_context& ctx, Service& service, const WebConfig& cfg, std::optional<Administrator> admin,
                Settings settings, std::function<void(Control)> control)
-    : service_(service), config_(cfg), acceptor_(ctx), tick_(ctx), sessions_(cfg.idle,cfg.lifetime),
+    : service_(service), config_(cfg), acceptor_(ctx), tick_(ctx),
+      updates_(ctx.get_executor(),service.restricted() || std::getenv("NS_UPDATES_OFFLINE")
+          ? Updates::Fetch{} : github_releases()), sessions_(cfg.idle,cfg.lifetime),
       admin_(std::move(admin)), settings_(std::move(settings)), control_(std::move(control)) {
     bool generated{};
     if (!admin_) setup_ = setup_code(generated);
@@ -67,6 +69,7 @@ Server::~Server() {
 }
 void Server::stop() {
     stopping_ = true;
+    updates_.stop();
     tick_.cancel();
     acceptor_.close();
     boost::system::error_code ignored;

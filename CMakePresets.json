@@ -13,16 +13,22 @@
       }
     },
     {
+      "name": "linux-release", "inherits": "linux-debug",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}
+    },
+    {
       "name": "linux-asan", "inherits": "linux-debug",
       "cacheVariables": {"CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer"}
     }
   ],
   "buildPresets": [
     {"name": "linux-debug", "configurePreset":"linux-debug","jobs":2},
+    {"name": "linux-release", "configurePreset":"linux-release","jobs":2},
     {"name": "linux-asan", "configurePreset":"linux-asan","jobs":2}
   ],
   "testPresets": [
     {"name": "linux-debug", "configurePreset":"linux-debug","execution":{"noTestsAction":"error"}},
+    {"name": "linux-release", "configurePreset":"linux-release","execution":{"noTestsAction":"error"}},
     {"name": "linux-asan", "configurePreset":"linux-asan","execution":{"noTestsAction":"error"}}
   ]
 }

@@ -45,6 +45,12 @@ awaitable<Reply> Server::route(const Request& req) {
         if (post && !equal(csrf,req.csrf)) co_return error(403,"csrf");
     }
     if (get) {
+        if (path=="/api/v1/updates") {
+            if (!req.body.empty()) co_return error(400,"invalid_request");
+            auto out = co_await updates_.check();
+            if (sessions_.csrf(req.token).empty()) co_return error(401,"unauthorized");
+            co_return json(out);
+        }
         if (path=="/api/v1/logs")
             co_return json({{"controlEnabled",service_.control_enabled()},{"entries",service_.log().entries()}});
         if (path=="/api/v1/config") co_return json(settings_.view());

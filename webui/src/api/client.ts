@@ -1,5 +1,6 @@
 import type {
   ApiRoutes,
+  UpdateCheck,
   AuthState,
   ChangePasswordBody,
   ConfigView,
@@ -72,6 +73,25 @@ function record(value: unknown): value is Record<string, unknown> {
 // Fail closed on proxy error objects returned as HTTP 200. Check the fields
 // driving routing, sensitive actions and the nested objects read by templates.
 function validResponse(path: ApiPath, data: Record<string, unknown>): boolean {
+  if (path === '/api/v1/updates') {
+    const version = (v: unknown): v is string =>
+      typeof v === 'string' && /^(0|[1-9]\d{0,9})(\.(0|[1-9]\d{0,9})){2}$/.test(v) &&
+      v.split('.').every(part => Number(part) <= 4294967295)
+    const date = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v))
+    const { status, currentVersion, latestVersion, release, checkedAt, cached, updateAvailable } = data
+    if (!version(currentVersion) || typeof cached !== 'boolean' || !date(checkedAt) ||
+        updateAvailable !== (status === 'available')) return false
+    if (status === 'no_release' || status === 'unavailable' || status === 'rate_limited')
+      return latestVersion === null && release === null
+    if (!version(latestVersion) || !record(release)) return false
+    const current = currentVersion.split('.').map(Number)
+    const diff = latestVersion.split('.').map((n, i) => Number(n) - current[i]!).find(n => n !== 0) ?? 0
+    return status === (diff > 0 ? 'available' : diff < 0 ? 'ahead' : 'current') &&
+      release.tag === 'v' + latestVersion && date(release.publishedAt) &&
+      release.url === 'https://github.com/ATMLuck/NapSakuraneko/releases/tag/v' + latestVersion &&
+      typeof release.name === 'string' && release.name.length <= 257 &&
+      typeof release.notes === 'string' && release.notes.length <= 16385
+  }
   if (path === '/api/v1/logs') {
     return typeof data.controlEnabled === 'boolean' && Array.isArray(data.entries) &&
       data.entries.length <= 200 && data.entries.every(e =>
@@ -192,6 +212,9 @@ export async function apiRequest<P extends ApiPath>(
 }
 
 export const api = {
+  getUpdates(signal?: AbortSignal): Promise<UpdateCheck> {
+    return apiRequest('/api/v1/updates', { signal })
+  },
   getLogs(signal?: AbortSignal): Promise<RuntimeLogs> {
     return apiRequest('/api/v1/logs', { signal })
   },

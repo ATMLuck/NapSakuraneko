@@ -48,7 +48,7 @@ async function main() {
     client.on('message',bytes=>frames.push(JSON.parse(bytes.toString())))
   })
   const dir=fs.mkdtempSync('/tmp/ns-web-')
-  const env={...process.env,NS_RUN_DIR:dir,NS_QQ_CLIENT:'1',NS_CLIENT_SETUP:'file'}
+  const env={...process.env,NS_UPDATES_OFFLINE:'1',NS_RUN_DIR:dir,NS_QQ_CLIENT:'1',NS_CLIENT_SETUP:'file'}
   const cfg={configVersion:2,account:{expectedUin:''},access:{},storage:{database:dir+'/state.db'},
     network:{websocketClients:[{enable:true,name:'test',url:'ws://127.0.0.1:'+ws.address().port+'/ws',
       tokenFile:dir+'/token',heartInterval:80,reconnectInterval:50,reconnectMaxInterval:250}]},
@@ -161,6 +161,7 @@ async function main() {
     await request('POST','/console',405)
     await get('status',401)
     await get('doctor',401)
+    await get('updates',401)
     await get('config',401)
     await get('logs',401)
     await post('service/restart',{password},401)
@@ -179,6 +180,11 @@ async function main() {
     const auth=await post('auth/setup',{setupCode,username,password})
     assert(auth.authenticated && auth.initialized && auth.csrfToken.length===64)
     assert.deepEqual(await get('auth/state'),auth)
+    await get('updates?url=ignored',400)
+    const updates=await get('updates')
+    assert.equal(updates.status,'unavailable')
+    assert.equal(updates.currentVersion,(await get('doctor')).version)
+    assert.deepEqual(await get('updates'),{...updates,cached:true})
     assert((await get('logs')).controlEnabled)
     await post('service/restart',{password},403,{'X-NS-CSRF':''})
     await post('service/shutdown',{password},403,{Origin:'https://other.invalid'})

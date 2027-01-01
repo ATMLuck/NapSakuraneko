@@ -1,5 +1,6 @@
 #pragma once
 #include "webui/auth.hpp"
+#include "webui/updates.hpp"
 #include "runtime/settings.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -41,6 +42,7 @@ class Server {
     std::set<std::shared_ptr<Socket>> sockets_;
     io::thread_pool crypto_{1}, files_{2};
     io::steady_timer tick_;
+    Updates updates_;
     Sessions sessions_;
     Attempts attempts_;
     std::optional<Administrator> admin_;

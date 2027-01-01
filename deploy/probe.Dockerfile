@@ -41,8 +41,8 @@ COPY include include
 COPY src src
 COPY tests tests
 COPY bridge bridge
-RUN cmake --preset linux-debug -DPROBE_SYSTEM_DEPS=ON && \
-    cmake --build --preset linux-debug && ctest --preset linux-debug --output-on-failure
+RUN cmake --preset linux-release -DPROBE_SYSTEM_DEPS=ON && \
+    cmake --build --preset linux-release && ctest --preset linux-release --output-on-failure
 
 FROM ${NODE_IMAGE} AS webui-build
 WORKDIR /ui
@@ -57,13 +57,13 @@ RUN npm test && npm run build
 FROM build AS webui-test
 COPY --from=webui-build /ui/dist/ /usr/share/napsakuraneko/webui/
 USER 11001:11001
-ENTRYPOINT ["node", "tests/webui_browser.cjs", "/work/build/linux-debug/napsakuraneko"]
+ENTRYPOINT ["node", "tests/webui_browser.cjs", "/work/build/linux-release/napsakuraneko"]
 
 FROM platform AS service
 RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 libpng16-16t64 libjpeg-turbo8 && \
     useradd -M -u 11001 -s /usr/sbin/nologin core && \
     install -d -m 0700 -o core -g core /run/napsakuraneko /var/lib/napsakuraneko
-COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
+COPY --from=build /work/build/linux-release/napsakuraneko /usr/local/bin/
 USER core
 ENTRYPOINT ["/usr/local/bin/napsakuraneko"]
 CMD ["serve", "--config", "/etc/napsakuraneko/config.json"]
@@ -82,7 +82,7 @@ FROM client AS desktop-core
 USER root
 RUN apt-get install -y --no-install-recommends libboost-url1.83.0 libssl3t64 libsqlite3-0 libpng16-16t64 libjpeg-turbo8 && \
     install -d -m 0700 -o probe -g probe /var/lib/napsakuraneko
-COPY --from=build /work/build/linux-debug/napsakuraneko /usr/local/bin/
+COPY --from=build /work/build/linux-release/napsakuraneko /usr/local/bin/
 USER probe
 
 FROM desktop-core AS live
@@ -96,4 +96,4 @@ FROM desktop-core AS trial
 ENV NS_QQ_TRIAL=1
 
 FROM client AS probe
-COPY --from=build /work/build/linux-debug/qq-probe /usr/local/bin/
+COPY --from=build /work/build/linux-release/qq-probe /usr/local/bin/

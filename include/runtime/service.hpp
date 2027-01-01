@@ -19,6 +19,7 @@ public:
     void stop();
     RuntimeLog& log() { return log_; }
     bool control_enabled() const;
+    bool restricted() const { return !cfg_.access || cfg_.access->validation; }
     bool prepare_stop();
     boost::asio::awaitable<Json> manage(std::string cmd);
     boost::asio::awaitable<void> save_admin(const Administrator& admin, bool create);

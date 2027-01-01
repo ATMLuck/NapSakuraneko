@@ -323,6 +323,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (!csrf) return sendJson(res, 401, { error: 'unauthorized' })
+    if (url === '/api/v1/updates' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        status: 'available', currentVersion: '1.0.0', latestVersion: '1.0.1', updateAvailable: true,
+        release: { tag: 'v1.0.1', name: '模拟版本 v1.0.1', publishedAt: '2027-01-10T12:00:00Z',
+          notes: '仅用于预览更新提醒。请勿执行示例命令。',
+          url: 'https://github.com/ATMLuck/NapSakuraneko/releases/tag/v1.0.1' },
+        checkedAt: new Date().toISOString(), cached: false,
+      })
+    }
     if (req.method === 'POST' && req.headers['x-ns-csrf'] !== csrf) {
       return sendJson(res, 403, { error: 'csrf' })
     }

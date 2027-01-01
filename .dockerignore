@@ -8,6 +8,8 @@
 !src/**
 !tests/
 !tests/**
+tests/upgrade.py
+tests/upgrade.sh
 !bridge/
 !bridge/**
 !deploy/

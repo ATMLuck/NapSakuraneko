@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import BrandIcon from './BrandIcon.vue'
+import UpgradeCommand from './UpgradeCommand.vue'
+import { useUpdateCheck } from '../composables/useUpdateCheck'
 import type { DirectoryCheck, Doctor, SendReceipts } from '../api/types'
 
+const { result, pending, check, label, visible, command } = useUpdateCheck()
 const receiptLabels: Record<SendReceipts['lastUnknown'], string> = {
   '': '无',
   native_pending: '原生调用未返回',
@@ -86,6 +89,24 @@ const formattedTime = computed(() => {
         </div>
       </div>
     </div>
+
+    <article class="surface-card block-card versions">
+      <div class="block-head">
+        <div class="block-title-row">
+          <BrandIcon name="refresh" :size="18" :class="{ spin: pending }" />
+          <h3>版本与更新</h3>
+        </div>
+        <button class="btn btn-soft btn-sm" :disabled="pending" @click="check(true)">检查更新</button>
+      </div>
+      <div class="version-info">
+        <strong>{{ label }}</strong>
+        <span>当前版本 {{ result?.currentVersion ?? doctor?.version ?? '—' }}</span>
+        <span>最新版本 {{ result?.latestVersion ?? '—' }}</span>
+        <span v-if="result">上次检查 {{ new Date(result.checkedAt).toLocaleString('zh-CN') }} · {{ result.cached ? '缓存' : '实时' }}</span>
+        <button v-if="result?.release" class="btn btn-ghost btn-sm" @click="visible = true">查看更新内容</button>
+      </div>
+      <UpgradeCommand v-if="command" :key="command" />
+    </article>
 
     <div v-if="error" class="banner banner-danger">
       <BrandIcon name="alert" :size="18" />
@@ -255,6 +276,9 @@ const formattedTime = computed(() => {
 </template>
 
 <style scoped>
+.versions { display: grid; gap: 12px; min-width: 0; }
+.version-info { display: flex; gap: 10px 18px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: .88rem; }
+.version-info strong { color: var(--blue); }
 .doctor-wrap {
   display: flex;
   flex-direction: column;

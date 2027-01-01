@@ -41,11 +41,12 @@ try {
   const ctx = await browser.newContext({reducedMotion:'reduce'})
   const page = await ctx.newPage()
   page.setDefaultTimeout(9000)
-  let faults=0, doctorReads=0, actions=0, lastError=''
+  let faults=0, doctorReads=0, actions=0, updateReads=0, lastError=''
   page.on('pageerror',()=>faults++)
   page.on('response',r=>{
     const path = new URL(r.url()).pathname
     if (path.endsWith('/doctor')) doctorReads++
+    if (path.endsWith('/updates')) updateReads++
     if (path.endsWith('/continue')) actions++
     if (r.status()>=400) lastError=path+' '+r.status()
   })
@@ -94,6 +95,7 @@ try {
     await visible('live=true')
     await button('重试连接管理服务').click()
     await page.waitForURL(origin+'/setup')
+    assert.equal(updateReads,0)
     stage('setup, simultaneous setup rejection, authenticated synthetic image')
     const other = await browser.newPage()
     await other.goto(origin+'/')
@@ -113,8 +115,44 @@ try {
     assert.equal((await rejected).status(),403)
     await other.waitForURL(origin+'/login')
     await other.close()
+    assert.equal(updateReads,1)
+    stage('release notice, mobile layout, manual copy and ignored version')
+    await page.setViewportSize({width:375,height:812})
+    let checks=0
+    const updatePath='**/api/v1/updates'
+    await page.route(updatePath,route=>{
+      ++checks
+      return route.fulfill({json:{status:'available',currentVersion:version,latestVersion:'9.1.2',
+        checkedAt:'2027-01-11T12:00:00Z',cached:true,updateAvailable:true,
+        release:{tag:'v9.1.2',name:'Test',publishedAt:'2027-01-10T12:00:00Z',
+          notes:'<img src=x> '+ 'a'.repeat(2048),url:'https://github.com/ATMLuck/NapSakuraneko/releases/tag/v9.1.2'}}})
+    })
+    await page.reload()
+    const dialog=page.getByRole('dialog')
+    await dialog.waitFor()
+    await fits()
+    assert.equal(await dialog.locator('img').count(),0)
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:null, configurable:true}))
+    await button('复制升级命令').click()
+    await visible('请手动复制')
+    assert.equal(await dialog.locator('input[readonly]').inputValue(),'bash upgrade.sh --to v9.1.2')
+    await dialog.getByRole('checkbox').check()
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({state:'hidden'})
     await page.reload()
     await checkQr()
+    await button('Doctor 诊断').click()
+    await visible('有新版本可用')
+    assert.equal(checks,2)
+    assert.equal(await dialog.count(),0)
+    await button('检查更新').click()
+    await dialog.waitFor()
+    assert.equal(checks,3)
+    await dialog.getByRole('checkbox').uncheck()
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(()=>document.activeElement?.textContent.includes('检查更新'))
+    await page.unroute(updatePath)
+    await overview()
     await fits()
     await page.setViewportSize({width:375,height:812})
     await fits()
@@ -195,6 +233,7 @@ try {
     await visible('目录所有权与权限体检')
     await page.getByText(version,{exact:true}).waitFor()
     await visible('发送回执')
+    await visible('暂时无法获取版本信息')
     await fits()
     const reads=doctorReads
     await page.waitForResponse(r=>r.url().endsWith('/doctor') && r.ok())
@@ -203,6 +242,7 @@ try {
     await visible('目录所有权与权限体检')
     await page.setViewportSize({width:1280,height:850})
     await security()
+    const beforeLogin=updateReads
     await button('修改管理员密码').click()
     await fill('cur-pw',password)
     await fill('new-pw',replacement)
@@ -210,6 +250,7 @@ try {
     await submit()
     await login()
     await visible('QQ 已在线并完成身份核验')
+    assert.equal(updateReads,beforeLogin+1)
     stage('restart, saved account confirmation, mismatch')
     await button('运行日志').click()
     await button('重启').click()

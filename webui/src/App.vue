@@ -20,9 +20,12 @@ import {
 } from './composables/useAuthSession'
 import { useConsoleState } from './composables/useConsoleState'
 import { useToast } from './composables/useToast'
+import UpdateDialog from './components/UpdateDialog.vue'
+import { useUpdateCheck } from './composables/useUpdateCheck'
 
 const { phase, session, offlineMessage, offlineCode, healthLive, isAuthenticated } = useAuthSession()
 const { status } = useConsoleState()
+const { visible, check, clear } = useUpdateCheck()
 const { toasts, dismissToast, pushToast } = useToast()
 
 function tabFromPathname(pathname: string): ConsoleTab {
@@ -47,7 +50,8 @@ watch(activeTab, (tab) => {
 watch(isAuthenticated, (authed) => {
   if (authed) {
     activeTab.value = tabFromPathname(window.location.pathname)
-  }
+    void check()
+  } else clear()
 })
 
 onMounted(() => {
@@ -86,6 +90,7 @@ async function handleLogout(): Promise<void> {
 
 <template>
   <AmbientBackdrop />
+  <UpdateDialog v-if="isAuthenticated && visible" />
 
   <div class="app-shell">
     <AppHeader

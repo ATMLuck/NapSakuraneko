@@ -27,6 +27,7 @@ services:
   napsakuraneko:
     container_name: napsakuraneko
     image: ${NS_CLIENT_IMAGE:-napsakuraneko:quick}
+    pull_policy: never
     platform: linux/amd64
     init: true
     # A WebUI shutdown is a clean exit. The entrypoint handles explicit restarts.

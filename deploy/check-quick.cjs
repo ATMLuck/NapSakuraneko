@@ -8,7 +8,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
-const image = 'napsakuraneko:quick'
+const image = process.argv.includes('--candidate') ? 'napsakuraneko:candidate' : 'napsakuraneko:quick'
 const pair = process.argv.includes('--pair')
 const name = 'ns-quick-check-' + randomBytes(8).toString('hex')
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), name + '-'))
@@ -150,6 +150,7 @@ async function main() {
     const defaults=JSON.parse(run('docker',['compose','-f','compose.yaml','config','--format','json']))
     assert.deepEqual(Object.keys(defaults.services),['napsakuraneko'])
     assert.equal(defaults.services.napsakuraneko.container_name,'napsakuraneko')
+    assert.equal(defaults.services.napsakuraneko.pull_policy,'never')
     // A separate Compose project alone cannot isolate an explicit container name.
     fs.writeFileSync(path.join(cwd,'offline.yaml'), `networks:
   default:

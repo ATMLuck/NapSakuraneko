@@ -22,7 +22,7 @@ async function main() {
     network:{websocketClients:[{enable:true, name:'mock', tokenFile:'',
       url:'ws://127.0.0.1:'+ws.address().port+'/ws', heartInterval:500}]}
   }
-  const env = {...process.env, NS_RUN_DIR:dir, NS_QQ_CLIENT:'1', NS_CLIENT_SETUP:'managed'}
+  const env = {...process.env, NS_UPDATES_OFFLINE:'1', NS_RUN_DIR:dir, NS_QQ_CLIENT:'1', NS_CLIENT_SETUP:'managed'}
   const bin = process.argv[2]
   let child, peer, scope, report, current, emit, variant=false, reset=false, quick=0, refreshed=0
   let expectsConnection=false

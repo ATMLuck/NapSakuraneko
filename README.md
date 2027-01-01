@@ -2,9 +2,8 @@
 
 <img src="webui/src/assets/sakuraneko-avatar.webp" width="112" height="112" alt="NapSakuraneko" />
 
-# NapSakuraneko v1.0.0
-
-**面向无桌面 Linux 服务器的独立个人 QQ OneBot 11 协议端**
+# NapSakuraneko 
+**面向无桌面 Linux 的独立个人 QQ OneBot 11 协议端**
 
 C++20 核心引擎 · 内置 Vue 3 管理控制台 · 原生对接 AstrBot
 
@@ -59,7 +58,7 @@ C++20 核心引擎 · 内置 Vue 3 管理控制台 · 原生对接 AstrBot
 
 ### 1. 部署拓扑与信任边界
 
-单个容器运行一个 QQ 账号与一个 C++ 核心实例，经由私有 Compose 网络向 AstrBot 主动建立一条 OneBot 11 Universal 反向 WebSocket 连接。所有外部管理入口仅暴露经鉴权保护的 `6960` WebUI（默认绑定宿主机回环，建议公网前置 HTTPS 反向代理），内部 OneBot 端口 `6199` 不对外发布。
+单个容器运行一个 QQ 账号与一个 C++ 核心实例，经由私有 Compose 网络向 AstrBot 主动建立一条 OneBot 11 Universal 反向 WebSocket 连接。所有外部管理入口仅暴露经鉴权保护的 `6960` WebUI（独立清单 `deploy/compose.quick.yaml` 直接映射宿主机端口，外部文件清单 `compose.server.yaml` 默认绑定宿主机回环；公网环境建议配合防火墙与 HTTPS 反向代理），内部 OneBot 端口 `6199` 不对外发布。
 
 ```mermaid
 flowchart LR
@@ -241,6 +240,8 @@ C++ 核心在 `6960` 端口内置完整 WebUI（基于 Vue 3 + TypeScript + Vite
 
 ## 从源码构建并部署
 
+> 完整步骤（包含**由本项目拉起双容器**、**加入已有 AstrBot 容器**的独立托管/只读文件方案、离线镜像导入与安全基线）请直接阅读 **[Linux部署指南](docs/deployment.md)**。
+
 在 Linux `x86_64` 或启用了 Docker Desktop Linux 容器的 WSL2 中操作。需要 Git、Bash、curl、Python 3.7+、`sha256sum`、Docker Engine、Buildx 和 Compose v2。构建时需要联网，C++ 和 WebUI 的编译工具由 Docker 构建阶段提供。
 
 ### 1. 克隆并构建
@@ -251,15 +252,19 @@ cd NapSakuraneko
 bash build.sh
 ```
 
-[构建脚本](build.sh)每次从[腾讯官方下载源](https://im.qq.com/linuxqq/index.shtml)获取固定版本的 Linux QQ amd64 安装包，校验 SHA-256 后构建 Release 版 `live` 镜像。下载或校验失败时脚本会停止。脚本退出时清理临时安装包。
+[构建脚本](build.sh)每次从[腾讯官方下载源](https://im.qq.com/linuxqq/index.shtml)获取固定版本的 Linux QQ amd64 安装包，校验 SHA-256 后构建 Release 版 `live` 镜像，并额外将镜像归档保存到 `./.temp/napsakuraneko-<version>.tar`。下载或校验失败时脚本会停止。脚本退出时清理临时安装包。
 
 如果构建机无法访问默认的 Ubuntu 镜像或软件源，可在运行脚本前用 `NS_BASE` 指定可信的 Ubuntu 24.04 基础镜像，用 `NS_APT_MIRROR` 指定对应的 APT 软件源。
 
-构建成功后，本机 Docker 中的 `napsakuraneko:1.0.0` 和 `napsakuraneko:quick` 指向同一份镜像。镜像内含 Linux QQ 客户端，请勿公开分发。
+构建成功后，本机 Docker 中的 `napsakuraneko:1.0.0` 和 `napsakuraneko:quick` 指向同一份镜像，同时可在 `./.temp/napsakuraneko-1.0.0.tar` 找到离线归档（可在同架构服务器用 `docker load -i` 导入）。镜像与归档均内含 Linux QQ 客户端，请勿公开分发。
 
-### 2. 启动本地镜像
+### 2. 选择部署路径
 
-构建成功后，在仓库根目录执行以下命令。[Compose 清单](deploy/compose.quick.yaml)会创建 QQ 资料卷和状态卷，默认只启动 NapSakuraneko。
+- **快速体验 / 单容器启动**：在仓库根目录运行下方命令，仅启动 NapSakuraneko 客户端并自行接入 AstrBot。
+- **由本项目拉起双容器（全新服务器推荐）**：使用 `deploy/compose.quick.yaml --profile pair` 同时拉起 NapSakuraneko 与原版 AstrBot，详见[双容器部署步骤](docs/deployment.md#pair-deployment)。
+- **加入已有 AstrBot 容器**：通过外部网络覆盖文件（托管配置，推荐）或 [compose.server.yaml](compose.server.yaml)（只读外部文件模式）接入已有容器网络，详见[加入已有 AstrBot 步骤](docs/deployment.md#existing-astrbot)。
+
+单容器默认启动命令：
 
 ```bash
 export NS_CLIENT_IMAGE=napsakuraneko:1.0.0
@@ -267,9 +272,9 @@ docker compose -f deploy/compose.quick.yaml up -d --no-build --pull never --wait
 docker logs napsakuraneko
 ```
 
-仅在可信终端查看日志。用一次性引导码在 [WebUI](http://127.0.0.1:6960/) 创建管理员，再按页面提示扫码登录 QQ。远程服务器可通过 SSH 本地端口转发访问。请勿分享含引导码或登录二维码的日志。
+仅在可信终端查看日志。[Compose 清单](deploy/compose.quick.yaml)直接将容器 `6960` 端口映射到宿主机 `6960` 端口（可用 `NS_WEBUI_PORT` 调整）。用一次性引导码在 [WebUI](http://127.0.0.1:6960/)（或 `http://<宿主机地址>:6960/`）创建管理员，再按页面提示扫码登录 QQ。公网部署请配合防火墙限制访问来源并前置 HTTPS 反向代理。请勿分享含引导码或登录二维码的日志。
 
-[默认配置](config/standalone.example.json)的私聊和群聊白名单均为空。需要连接 AstrBot 时，在「运行配置」填写容器可访问的反向 WebSocket 地址、两端一致的 OneBot 令牌和允许的会话，保存后在「运行日志」重启服务。未设置令牌时，`waiting_token` 是正常状态。
+[默认配置](config/standalone.example.json)的私聊和群聊白名单均为空。需要连接 AstrBot 时，在「运行配置」填写容器可访问的反向 WebSocket 地址、两端一致的 OneBot 令牌和允许的会话，保存后在「运行日志」重启服务。未设置令牌时，`waiting_token` 是正常状态。完整初始化、AstrBot 对接与验收步骤见[Linux部署指南](docs/deployment.md)。
 
 ---
 
@@ -298,6 +303,7 @@ NapSakuraneko/
 ├── webui/                 # Vue 3 + TypeScript + Vite 管理控制台前端工程
 ├── config/                # v2 独立默认值 standalone.example.json 与外部文件样例 server.example.json
 ├── deploy/                # Docker 多阶段构建、compose.quick.yaml、QQ 沙箱配置和辅助脚本
+├── docs/                  # 面向使用者的 Linux 服务器详细部署文档
 ├── tests/                 # 离线单元、契约与无账号模拟集成测试
 ├── build.sh               # 下载并校验 Linux QQ，在本机构建正式镜像
 ├── upgrade.sh             # 在宿主机检查正式版本、构建、切换和离线回滚

@@ -16,7 +16,15 @@ version=$(sed -nE 's/^project\(NapSakuraneko VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*
 qq_url='https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.38/release/1f13231a/QQ_3.2.36_261216_amd64_01.deb'
 qq_sha256='68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c'
 package=$(mktemp -d "${TMPDIR:-/tmp}/napsakuraneko.XXXXXXXX")
-trap 'rm -f -- "$package/linuxqq.deb"; rmdir -- "$package"' EXIT
+tar_tmp=''
+cleanup() {
+    rm -f -- "$package/linuxqq.deb"
+    rmdir -- "$package" 2>/dev/null || true
+    if [[ -n $tar_tmp ]]; then
+        rm -f -- "$tar_tmp"
+    fi
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -65,3 +73,13 @@ docker buildx build --platform linux/amd64 --load \
     --build-arg "APT_MIRROR=${NS_APT_MIRROR:-}" \
     "${tags[@]}" .
 echo "Local image ready: ${tags[*]}"
+if [[ ${1:-} != --candidate ]]; then
+    mkdir -p ./.temp
+    tar_path="./.temp/napsakuraneko-${version}.tar"
+    tar_tmp=$(mktemp "./.temp/napsakuraneko-${version}.tar.XXXXXXXX")
+    echo "Saving image archive to $tar_path..."
+    docker save --output "$tar_tmp" "napsakuraneko:$version" napsakuraneko:quick
+    mv -f -- "$tar_tmp" "$tar_path"
+    tar_tmp=''
+    echo "Local image archive ready: $tar_path"
+fi

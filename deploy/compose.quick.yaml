@@ -7,7 +7,7 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${NS_ASTRBOT_PORT:-16185}:6185"
+      - "${NS_ASTRBOT_PORT:-16185}:6185"
     volumes:
       - astrbot_data:/AstrBot/data
     tmpfs:
@@ -42,7 +42,7 @@ services:
     environment:
       NS_CLIENT_SETUP: managed
     ports:
-      - "127.0.0.1:${NS_WEBUI_PORT:-6960}:6960"
+      - "${NS_WEBUI_PORT:-6960}:6960"
     volumes:
       - qq_profile:/home/probe/.config/QQ
       - state:/var/lib/napsakuraneko

@@ -11,7 +11,7 @@ const { WebSocketServer } = require('ws')
 const { reader, encode } = require('../bridge/ipc.cjs')
 const binary = process.argv[2]
 const fixture = __dirname + '/fixtures/onebot11.jsonl'
-const original = __dirname + '/../docs/research/fixtures/onebot11.jsonl'
+const original = __dirname + '/../arch-docs/research/fixtures/onebot11.jsonl'
 const read = path => fs.readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
 const steps = read(fs.existsSync(original) ? original : fixture)
 assert.deepEqual(steps, read(fixture))

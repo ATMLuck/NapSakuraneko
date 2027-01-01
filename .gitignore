@@ -1,5 +1,5 @@
-# Excluded workspace docs, temporary files, local dev notes, and agent collaboration rules
-docs/
+# Excluded workspace archive docs, temporary files, local dev notes, and agent collaboration rules
+arch-docs/
 .temp/
 AGENTS.md
 LOCAL_DEV.md

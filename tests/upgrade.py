@@ -85,6 +85,41 @@ def offline(tmp):
     with fails():
         u.run("bash", "build.sh", "--candidate", env=env)
     assert not (tmp/"built").exists() and not list(tmp.glob("napsakuraneko.*"))
+    # Verify build.sh saves the image tar to ./.temp on normal builds, skips --candidate, and cleans up on save failure.
+    save_bin = tmp/"save-bin"
+    save_bin.mkdir()
+    (save_bin/"curl").write_text(
+        "#!/bin/bash\nout=''\nwhile [[ $# -gt 0 ]]; do\n"
+        "  if [[ $1 == --output ]]; then out=$2; shift 2; else shift; fi\ndone\n"
+        "if [[ -n $out ]]; then cat >/dev/null; printf 'deb' > \"$out\"; else\n"
+        "  printf '{\"data\":{\"url\":\"https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.38/release/1f13231a/QQ_3.2.36_261216_amd64_01.deb?sign=ok\"}}\\n'\n"
+        "fi\n")
+    (save_bin/"sha256sum").write_text("#!/bin/bash\nexit 0\n")
+    (save_bin/"docker").write_text(
+        "#!/bin/bash\nif [[ $1 == save ]]; then\n"
+        "  [[ ${FAIL_SAVE:-0} == 1 ]] && exit 1\n"
+        "  [[ $2 == --output ]] || exit 2\n"
+        "  out=$3; shift 3; printf '%s\\n' \"$*\" > \"$out\"\n"
+        "fi\n")
+    for tool in ("curl", "sha256sum", "docker"):
+        (save_bin/tool).chmod(0o700)
+    save_env = dict(os.environ, PATH=str(save_bin)+":"+os.environ["PATH"], TMPDIR=str(tmp))
+    u.run("bash", "build.sh", "--candidate", cwd=repo, env=save_env)
+    assert not (repo/".temp").exists() and not list(tmp.glob("napsakuraneko.*"))
+    u.run("bash", "build.sh", cwd=repo, env=save_env)
+    tar = repo/".temp"/f"napsakuraneko-{v}.tar"
+    assert tar.is_file() and tar.read_text() == f"napsakuraneko:{v} napsakuraneko:quick\n"
+    assert list((repo/".temp").iterdir()) == [tar] and not list(tmp.glob("napsakuraneko.*"))
+    with fails():
+        u.run("bash", "build.sh", cwd=repo, env=dict(save_env, FAIL_SAVE="1"))
+    assert tar.read_text() == f"napsakuraneko:{v} napsakuraneko:quick\n"
+    assert list((repo/".temp").iterdir()) == [tar] and not list(tmp.glob("napsakuraneko.*"))
+    plan = {"services": {u.SERVICE: {
+        "ports": [{"target": 6960, "published": "6960", "protocol": "tcp"}],
+        "volumes": [{"type": "volume", "source": "state", "target": "/var/lib/napsakuraneko"}],
+        "networks": {"default": None}, "restart": "on-failure"}},
+        "volumes": {"state": {"name": "p_state"}}, "networks": {"default": {"name": "p_default"}}}
+    assert u.binding(plan)["ports"] == {"6960/tcp": [{"HostIp": "", "HostPort": "6960"}]}
     print("offline checks passed", flush=True)
 
 
